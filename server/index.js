@@ -39,6 +39,8 @@ const runtime = {
   liveSession: null,
   lastFinishedLiveSession: null,
   lastLiveGameBackup: null, // Persists kills from the most recent live match as fallback
+  lastChampSelectKey: null,
+  lastHudDigest: '',
   lastSyncAt: null,
   lastSyncError: null,
   isSyncing: false
@@ -141,6 +143,154 @@ function shouldShowOverlayForType(type) {
   return false;
 }
 
+function sendOverlayAlertWithSettings(alertPayload) {
+  broadcast('overlay_alert', alertPayload);
+  if (process.env.DISABLE_OVERLAY === '1' || state?.settings?.overlayEnabled === false) {
+    return Promise.resolve(false);
+  }
+  return overlayManager.showOverlayAlert({
+    ...alertPayload,
+    soundEnabled: state?.settings?.soundEnabled !== false,
+    captureSoundTheme: state?.settings?.captureSoundTheme || 'hextech',
+    overlayVolume: state?.settings?.overlayVolume ?? 75
+  });
+}
+
+function pushMiniHudFromSnapshot(snapshot) {
+  if (process.env.DISABLE_OVERLAY === '1') return;
+  if (!snapshot || state?.settings?.overlayEnabled === false || state?.settings?.overlayHudEnabled === false) {
+    if (runtime.lastHudDigest !== 'HIDDEN') {
+      runtime.lastHudDigest = 'HIDDEN';
+      overlayManager.updateMiniHud({ visible: false });
+    }
+    return;
+  }
+
+  const aliveCount = Object.values(state.roster || {}).filter((c) => c.status === 'alive').length;
+  const winsStep = Math.max(1, Number(state.settings?.winsPerRandomUnlock) || 5);
+  const winsMod = (state.totalWins || 0) % winsStep;
+  const liveRolls = runtime.liveSession?.rollsByChampionId || {};
+
+  const killLines = (snapshot.enemyKills || []).map((ek) => {
+    const rec = liveRolls[ek.championId];
+    if (rec?.captured) {
+      return {
+        status: rec.isShiny ? 'shiny' : 'captured',
+        text: `${rec.isShiny ? '✨' : '🎯'} ${ek.championName} ×${ek.kills} — ${rec.isShiny ? 'SHINY !' : 'CAPTURÉ !'}`
+      };
+    }
+    if (rec?.alreadyAliveBeforeGame) {
+      return { status: 'normal', text: `⚔ ${ek.championName} ×${ek.kills} (déjà vivant)` };
+    }
+    if (rec?.rolls?.length > 0) {
+      const last = rec.rolls[rec.rolls.length - 1];
+      return {
+        status: last.nearMiss ? 'nearmiss' : 'normal',
+        text: `${last.nearMiss ? '😱' : '⚔'} ${ek.championName} ×${ek.kills} (${Number(last.value).toFixed(1)}%)`
+      };
+    }
+    return { status: 'normal', text: `⚔ ${ek.championName} ×${ek.kills}` };
+  });
+
+  const payload = {
+    visible: true,
+    aliveCount,
+    winsMod,
+    winsStep,
+    lastLife: aliveCount <= 1,
+    playedChamp: snapshot.playedChampionName || '',
+    killLines
+  };
+
+  const digest = JSON.stringify(payload);
+  if (digest !== runtime.lastHudDigest) {
+    runtime.lastHudDigest = digest;
+    overlayManager.updateMiniHud(payload);
+  }
+}
+
+async function pollChampSelect() {
+  if (!runtime.lcuConnected || !runtime.lcuCreds || !ddragon || !state) return;
+  if (runtime.gameflowPhase !== 'ChampSelect') {
+    runtime.lastChampSelectKey = null;
+    return;
+  }
+  if (state.settings.overlayChampSelectAlert === false) return;
+
+  const picked = await lcu.getChampSelectLocalChampion(runtime.lcuCreds);
+  if (!picked || !picked.championKey) return;
+  if (runtime.lastChampSelectKey === picked.championKey) return;
+  runtime.lastChampSelectKey = picked.championKey;
+
+  const champ = getChampionByKey(ddragon, picked.championKey);
+  if (!champ) return;
+
+  const entry = state.roster?.[champ.id];
+  let alertPayload;
+  if (entry && entry.status === 'alive') {
+    alertPayload = {
+      kind: 'champ_ok',
+      tag: '✅ JOUABLE (DANS TA BOX)',
+      title: champ.name,
+      subtitle: `${entry.wins || 0}V - ${entry.losses || 0}D${entry.isShiny ? '  •  ✨ SHINY' : ''}  •  Prêt pour le Nuzlocke !`,
+      championId: champ.id,
+      iconUrl: champ.iconUrl,
+      durationMs: 3600
+    };
+  } else if (entry && entry.status === 'dead') {
+    alertPayload = {
+      kind: 'champ_warn',
+      tag: '💀 AU CIMETIÈRE — INTERDIT !',
+      title: champ.name,
+      subtitle: 'Tu as déjà perdu ce champion ! Sélectionne un champion vivant de ta Box.',
+      championId: champ.id,
+      iconUrl: champ.iconUrl,
+      durationMs: 4800
+    };
+  } else {
+    alertPayload = {
+      kind: 'champ_warn',
+      tag: '⛔ NON CAPTURÉ — INTERDIT !',
+      title: champ.name,
+      subtitle: "Ce champion n'est pas encore dans ta Box Nuzlocke !",
+      championId: champ.id,
+      iconUrl: champ.iconUrl,
+      durationMs: 4800
+    };
+  }
+
+  sendOverlayAlertWithSettings(alertPayload);
+}
+
+function checkAndNotifyNemesisForLiveGame(snapshot) {
+  if (!snapshot || !state || !ddragon) return;
+  if (state.settings.overlayNemesisAlert === false) return;
+  const nemesisList = engine.computeNemesisList(state).filter((n) => n.failedRolls >= 2);
+  if (nemesisList.length === 0) return;
+
+  const enemyIds = new Set((snapshot.enemyTeam || []).map((e) => e.championId).filter(Boolean));
+  const match = nemesisList.find((n) => enemyIds.has(n.championId));
+  if (!match) return;
+
+  const champ = getChampionById(ddragon, match.championId);
+  if (!champ) return;
+
+  const p = Math.min(1, Math.max(0.001, (Number(state.settings.captureChance) || 5) / 100));
+  const cumProb = ((1 - Math.pow(1 - p, match.failedRolls)) * 100).toFixed(1);
+
+  setTimeout(() => {
+    sendOverlayAlertWithSettings({
+      kind: 'nemesis',
+      tag: '😈 TON NÉMÉSIS EST EN FACE !',
+      title: champ.name.toUpperCase(),
+      subtitle: `${match.failedRolls} kills ratés sans capture (${cumProb}% cumulés) — C'est le moment !`,
+      championId: champ.id,
+      iconUrl: champ.iconUrl,
+      durationMs: 6400
+    });
+  }, 2200);
+}
+
 function broadcastStateAndStatus() {
   broadcast('state', state);
   broadcast('status', getPublicStatus());
@@ -221,6 +371,7 @@ async function pollLiveClient() {
       // Detect start of a new live game
       if (!runtime.liveSession || runtime.liveSession.fingerprint !== snapshot.fingerprint) {
         runtime.liveSession = engine.createLiveSession(snapshot.fingerprint);
+        checkAndNotifyNemesisForLiveGame(snapshot);
       }
 
       // Immediately roll 5% for any new kills in real-time!
@@ -233,17 +384,12 @@ async function pollLiveClient() {
 
         if (shouldShowOverlayForType(rollRes.type)) {
           const alertPayload = buildOverlayPayloadFromRoll(rollRes);
-          broadcast('overlay_alert', alertPayload);
-          if (state.settings.overlayEnabled !== false) {
-            overlayManager.showOverlayAlert({
-              ...alertPayload,
-              soundEnabled: state.settings.soundEnabled !== false
-            });
-          }
+          sendOverlayAlertWithSettings(alertPayload);
         }
       }
 
       snapshot.liveRollsByChamp = runtime.liveSession.rollsByChampionId;
+      pushMiniHudFromSnapshot(snapshot);
 
       const changed =
         hadNewRoll ||
@@ -275,6 +421,7 @@ async function pollLiveClient() {
       runtime.liveSession = null;
     }
     runtime.liveGame = null;
+    pushMiniHudFromSnapshot(null);
     broadcast('status', getPublicStatus());
     setTimeout(() => syncNewMatches({ trigger: 'live_game_ended' }), 4000);
     setTimeout(() => syncNewMatches({ trigger: 'live_game_ended_retry' }), 12000);
@@ -334,6 +481,21 @@ async function syncNewMatches({ trigger = 'auto' } = {}) {
           if (!result.skipped && result.matchRecord) {
             if (matchedLiveSession) {
               runtime.lastFinishedLiveSession = null;
+            }
+            const mu = result.matchRecord.outcome?.milestoneUnlock;
+            if (mu) {
+              const mc = getChampionById(ddragon, mu.championId);
+              sendOverlayAlertWithSettings({
+                kind: 'milestone',
+                tag: `🎁 PALIER ${mu.winNumber} VICTOIRES !`,
+                title: (mc?.name || mu.name).toUpperCase(),
+                subtitle: mu.wasResurrected
+                  ? 'Champion aléatoire regagné du Cimetière ! (Runes libres)'
+                  : 'Nouveau champion aléatoire débloqué ! (Runes libres)',
+                championId: mu.championId,
+                iconUrl: mc?.iconUrl || '',
+                durationMs: 6800
+              });
             }
             newMatches.push(result.matchRecord);
           }
@@ -652,52 +814,136 @@ async function handleRequest(req, res) {
           overlayEnabled: body.overlayEnabled !== false,
           overlayMode: ['captures_only', 'captures_and_nearmiss', 'all_kills'].includes(body.overlayMode)
             ? body.overlayMode
-            : 'captures_and_nearmiss'
+            : 'captures_and_nearmiss',
+          overlayHudEnabled: body.overlayHudEnabled !== false,
+          overlayChampSelectAlert: body.overlayChampSelectAlert !== false,
+          overlayNemesisAlert: body.overlayNemesisAlert !== false,
+          captureSoundTheme: ['hextech', 'pokemon', 'arcade', 'silent'].includes(body.captureSoundTheme)
+            ? body.captureSoundTheme
+            : 'hextech',
+          overlayVolume: Math.max(0, Math.min(100, Math.round(Number(body.overlayVolume ?? 75))))
         };
         if (process.env.DISABLE_OVERLAY !== '1') {
           overlayManager.setEnabled(state.settings.overlayEnabled);
+          pushMiniHudFromSnapshot(runtime.liveGame);
         }
         engine.saveState(state);
         broadcastStateAndStatus();
         return sendJson(res, 200, { ok: true, state });
       }
 
+      // Test capture sound theme immediately
+      if (req.method === 'POST' && pathname === '/api/overlay/sound-test') {
+        const body = await readJsonBody(req);
+        const theme = ['hextech', 'pokemon', 'arcade', 'silent'].includes(body.captureSoundTheme)
+          ? body.captureSoundTheme
+          : state.settings.captureSoundTheme || 'hextech';
+        const volume = Math.max(0, Math.min(100, Math.round(Number(body.overlayVolume ?? state.settings.overlayVolume ?? 75))));
+        const kind = body.kind === 'shiny' ? 'shiny' : 'captured';
+        const played = await overlayManager.playPreviewSound({
+          captureSoundTheme: theme,
+          overlayVolume: volume,
+          kind
+        });
+        return sendJson(res, 200, { ok: true, played });
+      }
+
       // Test the in-game overlay right on screen!
       if (req.method === 'POST' && pathname === '/api/overlay/test') {
         const body = await readJsonBody(req);
-        const kind = ['captured', 'shiny', 'resurrected', 'nearmiss'].includes(body.kind) ? body.kind : 'captured';
+        if (body.kind === 'hud_preview') {
+          const aliveCount = Object.values(state.roster || {}).filter((c) => c.status === 'alive').length;
+          const winsStep = Math.max(1, Number(state.settings?.winsPerRandomUnlock) || 5);
+          const winsMod = (state.totalWins || 0) % winsStep;
+          const shownNative = await overlayManager.updateMiniHud({
+            visible: true,
+            aliveCount,
+            winsMod,
+            winsStep,
+            lastLife: aliveCount <= 1,
+            playedChamp: 'Test',
+            killLines: [
+              { status: 'captured', text: '🎯 Ahri ×2 — CAPTURÉ !' },
+              { status: 'nearmiss', text: '😱 Yasuo ×1 (5.4%)' },
+              { status: 'normal', text: '⚔ Lux ×1 (42.1%)' }
+            ]
+          });
+          // Hide preview after 6 seconds if not actually in a live game
+          setTimeout(() => {
+            if (!runtime.liveGame) {
+              runtime.lastHudDigest = 'HIDDEN';
+              overlayManager.updateMiniHud({ visible: false });
+            }
+          }, 6000);
+          return sendJson(res, 200, { ok: true, shownNative });
+        }
+
+        const validKinds = ['captured', 'shiny', 'resurrected', 'nearmiss', 'milestone', 'nemesis', 'champ_ok', 'champ_warn'];
+        const kind = validKinds.includes(body.kind) ? body.kind : 'captured';
         const list = ddragon.championsList || [];
         const pick = list[Math.floor(Math.random() * list.length)] || { id: 'Ahri', name: 'Ahri', iconUrl: '' };
         const fakeVal = kind === 'shiny' ? '0.42%' : kind === 'nearmiss' ? '5.31%' : '2.18%';
 
-        const alertPayload = {
-          kind,
-          tag:
-            kind === 'shiny'
-              ? '✨ SHINY CAPTURÉ (< 1%) !'
-              : kind === 'resurrected'
-              ? '✨ REGAGNÉ DU CIMETIÈRE !'
-              : kind === 'nearmiss'
-              ? '😱 SI PROCHE !'
-              : '🎯 CHAMPION CAPTURÉ !',
-          title: kind === 'nearmiss' ? `${pick.name} — ${fakeVal}` : pick.name.toUpperCase(),
-          subtitle:
-            kind === 'nearmiss'
-              ? `Tirage #2 raté de peu (seuil ${state.settings.captureChance || 5}%)`
-              : `Tirage #2 : ${fakeVal} (< ${state.settings.captureChance || 5}%)  •  Test Overlay In-Game`,
-          championId: pick.id,
-          iconUrl: pick.iconUrl,
-          durationMs: kind === 'nearmiss' ? 3600 : 5800
+        const templates = {
+          shiny: {
+            tag: '✨ SHINY CAPTURÉ (< 1%) !',
+            title: pick.name.toUpperCase(),
+            subtitle: `Tirage #2 : ${fakeVal} (< ${state.settings.captureChance || 5}%)  •  Test Overlay In-Game`,
+            durationMs: 6500
+          },
+          resurrected: {
+            tag: '✨ REGAGNÉ DU CIMETIÈRE !',
+            title: pick.name.toUpperCase(),
+            subtitle: `Tirage #2 : ${fakeVal} (< ${state.settings.captureChance || 5}%)  •  Test Overlay In-Game`,
+            durationMs: 5800
+          },
+          nearmiss: {
+            tag: '😱 SI PROCHE !',
+            title: `${pick.name} — ${fakeVal}`,
+            subtitle: `Tirage #2 raté de peu (seuil ${state.settings.captureChance || 5}%)`,
+            durationMs: 3600
+          },
+          milestone: {
+            tag: '🎁 PALIER 5 VICTOIRES !',
+            title: pick.name.toUpperCase(),
+            subtitle: 'Nouveau champion aléatoire débloqué ! (Runes libres)',
+            durationMs: 6000
+          },
+          nemesis: {
+            tag: '😈 TON NÉMÉSIS EST EN FACE !',
+            title: pick.name.toUpperCase(),
+            subtitle: "11 kills ratés sans capture (43.1% cumulés) — C'est le moment !",
+            durationMs: 5800
+          },
+          champ_ok: {
+            tag: '✅ JOUABLE (DANS TA BOX)',
+            title: pick.name,
+            subtitle: '3V - 0D  •  Prêt pour le Nuzlocke !',
+            durationMs: 3600
+          },
+          champ_warn: {
+            tag: '💀 AU CIMETIÈRE — INTERDIT !',
+            title: pick.name,
+            subtitle: 'Tu as déjà perdu ce champion ! Choisis un champion vivant de ta Box.',
+            durationMs: 4400
+          },
+          captured: {
+            tag: '🎯 CHAMPION CAPTURÉ !',
+            title: pick.name.toUpperCase(),
+            subtitle: `Tirage #2 : ${fakeVal} (< ${state.settings.captureChance || 5}%)  •  Test Overlay In-Game`,
+            durationMs: 5800
+          }
         };
 
-        broadcast('overlay_alert', alertPayload);
-        const shownNative =
-          process.env.DISABLE_OVERLAY === '1'
-            ? false
-            : await overlayManager.showOverlayAlert({
-                ...alertPayload,
-                soundEnabled: state.settings.soundEnabled !== false
-              });
+        const tpl = templates[kind] || templates.captured;
+        const alertPayload = {
+          kind,
+          ...tpl,
+          championId: pick.id,
+          iconUrl: pick.iconUrl
+        };
+
+        const shownNative = await sendOverlayAlertWithSettings(alertPayload);
         return sendJson(res, 200, { ok: true, shownNative, alert: alertPayload });
       }
 
@@ -823,6 +1069,7 @@ async function start() {
     scheduleLivePoll();
 
     setInterval(checkLcuConnection, 4000);
+    setInterval(pollChampSelect, 1200);
     setInterval(() => {
       if (runtime.lcuConnected && !runtime.liveGame) {
         syncNewMatches({ trigger: 'periodic' });

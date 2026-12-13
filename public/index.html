@@ -334,22 +334,58 @@
           <input type="checkbox" id="setOverlayEnabled" />
           <span>Afficher les captures en direct par-dessus le jeu (Windows, click-through, 100% safe Vanguard)</span>
         </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="setOverlayHudEnabled" />
+          <span>Mini-HUD discret permanent en partie (haut-gauche — touche <strong>F8</strong> pour masquer/afficher)</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="setOverlayChampSelect" />
+          <span>Alerte en Champ Select (✅ Jouable / 💀 Au Cimetière / ⛔ Non capturé)</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="setOverlayNemesis" />
+          <span>Alerte 😈 Némésis au début de la partie s'il est dans l'équipe ennemie</span>
+        </label>
+
         <div class="form-group">
-          <label for="setOverlayMode">Quand afficher une notification in-game ?</label>
+          <label for="setOverlayMode">Quand afficher une notification sur tes kills ?</label>
           <select id="setOverlayMode" class="select-input full">
             <option value="captures_and_nearmiss">Captures + "😱 SI PROCHE !" (Recommandé)</option>
             <option value="captures_only">Captures uniquement (discret)</option>
             <option value="all_kills">Tous les kills (affiche chaque tirage en direct)</option>
           </select>
         </div>
-        <div class="muted-small" style="background: rgba(10, 200, 185, 0.08); border: 1px solid rgba(10, 200, 185, 0.25); padding: 8px 10px; border-radius: 8px;">
-          💡 <strong>Astuce :</strong> dans LoL → <em>Vidéo</em>, mets le mode fenêtre sur <strong>Sans bordure (Borderless)</strong> pour que l'overlay s'affiche au-dessus du jeu.<br />
-          Overlay OBS / 2e écran : <a href="/overlay" target="_blank" style="color: var(--cyan);">http://localhost:3456/overlay</a>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="setCaptureSoundTheme">🔊 Son de capture (overlay)</label>
+            <select id="setCaptureSoundTheme" class="select-input full">
+              <option value="hextech">✨ Hextech Cristallin</option>
+              <option value="pokemon">🎮 Pokémon Rétro 8-bit</option>
+              <option value="arcade">⚡ Arcade Jackpot</option>
+              <option value="silent">🔇 Silencieux</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="setOverlayVolume">Volume overlay : <strong id="overlayVolumeLabel">75%</strong></label>
+            <input type="range" id="setOverlayVolume" min="0" max="100" step="5" value="75" style="margin-top: 8px; accent-color: var(--cyan);" />
+          </div>
         </div>
-        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-          <button type="button" id="btnSettingsTestOverlayCapture" class="btn btn-primary btn-sm">👁 Tester Capture</button>
-          <button type="button" id="btnSettingsTestOverlayShiny" class="btn btn-gold btn-sm">✨ Tester Shiny</button>
-          <button type="button" id="btnSettingsTestOverlayNearMiss" class="btn btn-secondary btn-sm">😱 Tester Si Proche</button>
+
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+          <button type="button" id="btnTestSoundCapture" class="btn btn-secondary btn-sm">🔊 Son Capture</button>
+          <button type="button" id="btnTestSoundShiny" class="btn btn-secondary btn-sm">✨ Son Shiny</button>
+          <button type="button" id="btnSettingsTestOverlayCapture" class="btn btn-primary btn-sm">👁 Capture</button>
+          <button type="button" id="btnSettingsTestOverlayShiny" class="btn btn-gold btn-sm">✨ Shiny</button>
+          <button type="button" id="btnSettingsTestOverlayHud" class="btn btn-secondary btn-sm">📊 Mini-HUD</button>
+          <button type="button" id="btnSettingsTestOverlayNemesis" class="btn btn-danger btn-sm">😈 Némésis</button>
+          <button type="button" id="btnSettingsTestOverlayChampWarn" class="btn btn-ghost btn-sm">⛔ Champ Select</button>
+          <button type="button" id="btnSettingsTestOverlayNearMiss" class="btn btn-ghost btn-sm">😱 Si Proche</button>
+        </div>
+
+        <div class="muted-small" style="background: rgba(10, 200, 185, 0.08); border: 1px solid rgba(10, 200, 185, 0.25); padding: 8px 10px; border-radius: 8px;">
+          💡 <strong>Astuce :</strong> dans LoL → <em>Vidéo</em>, mets le mode fenêtre sur <strong>Sans bordure (Borderless)</strong> pour que l'overlay et le Mini-HUD s'affichent au-dessus du jeu.<br />
+          Touche <strong>F8</strong> en pleine partie pour afficher/masquer le Mini-HUD instantanément.
         </div>
 
         <div class="form-section-title">Client LoL (LCU) — Automatique</div>

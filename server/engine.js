@@ -21,7 +21,12 @@ const DEFAULT_SETTINGS = {
   riotTagLine: '',
   soundEnabled: true,
   overlayEnabled: true,
-  overlayMode: 'captures_and_nearmiss'
+  overlayMode: 'captures_and_nearmiss',
+  overlayHudEnabled: true,
+  overlayChampSelectAlert: true,
+  overlayNemesisAlert: true,
+  captureSoundTheme: 'hextech',
+  overlayVolume: 75
 };
 
 function ensureDataDir() {
@@ -794,6 +799,30 @@ function buildSimulatedMatch(state, ddragon, { win, playedChampionId, enemyKills
   };
 }
 
+function computeNemesisList(state) {
+  const failedByChamp = {};
+  for (const m of state?.history || []) {
+    for (const kr of m.outcome?.killRolls || []) {
+      if (kr.alreadyAlive) continue;
+      const cid = kr.championId;
+      for (const r of kr.rolls || []) {
+        if (!r.success) {
+          if (!failedByChamp[cid]) {
+            failedByChamp[cid] = { championId: cid, name: kr.name, failedRolls: 0, bestAttempt: 999 };
+          }
+          failedByChamp[cid].failedRolls += 1;
+          const val = Number(r.value);
+          if (val < failedByChamp[cid].bestAttempt) failedByChamp[cid].bestAttempt = val;
+        }
+      }
+    }
+  }
+  const roster = state?.roster || {};
+  return Object.values(failedByChamp)
+    .filter((item) => roster[item.championId]?.status !== 'alive')
+    .sort((a, b) => b.failedRolls - a.failedRolls || a.bestAttempt - b.bestAttempt);
+}
+
 module.exports = {
   DEFAULT_SETTINGS,
   createInitialState,
@@ -804,5 +833,6 @@ module.exports = {
   rollLiveKill,
   processMatch,
   upsertCapturedChampion,
-  buildSimulatedMatch
+  buildSimulatedMatch,
+  computeNemesisList
 };

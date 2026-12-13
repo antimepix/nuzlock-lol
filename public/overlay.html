@@ -56,6 +56,18 @@
       border-color: #64748b;
       box-shadow: 0 10px 26px rgba(0, 0, 0, 0.6);
     }
+    .alert-card.milestone {
+      border-color: #c084fc;
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.7), 0 0 36px rgba(168, 85, 247, 0.7);
+    }
+    .alert-card.nemesis, .alert-card.champ_warn {
+      border-color: #e84057;
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.7), 0 0 34px rgba(232, 64, 87, 0.65);
+    }
+    .alert-card.champ_ok {
+      border-color: #10b981;
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.7), 0 0 30px rgba(16, 185, 129, 0.55);
+    }
     .alert-icon {
       width: 66px;
       height: 66px;
@@ -76,7 +88,9 @@
       margin-bottom: 4px;
     }
     .alert-card.shiny .alert-tag { background: linear-gradient(90deg, #fde047, #f472b6, #38bdf8); color: #0b111e; }
-    .alert-card.resurrected .alert-tag { background: #a855f7; color: #fff; }
+    .alert-card.resurrected .alert-tag, .alert-card.milestone .alert-tag { background: #a855f7; color: #fff; }
+    .alert-card.nemesis .alert-tag, .alert-card.champ_warn .alert-tag { background: #e84057; color: #fff; }
+    .alert-card.champ_ok .alert-tag { background: #10b981; color: #04131c; }
     .alert-card.nearmiss .alert-tag { background: #f59e0b; color: #0b111e; }
     .alert-card.miss .alert-tag { background: #334155; color: #e2e8f0; }
     .alert-title {

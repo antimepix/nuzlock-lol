@@ -468,6 +468,43 @@ async function getOwnedChampionKeys(creds) {
   }
 }
 
+async function getChampSelectLocalChampion(creds) {
+  try {
+    const session = await lcuRequest(creds, 'GET', '/lol-champ-select/v1/session');
+    if (!session || session.localPlayerCellId === undefined || session.localPlayerCellId === null) {
+      return null;
+    }
+    const cellId = session.localPlayerCellId;
+    const me = (session.myTeam || []).find((p) => p.cellId === cellId);
+    if (!me) return null;
+
+    let championKey = Number(me.championId) || 0;
+    let locked = championKey > 0;
+
+    // Also check active pick action if hovering a champion before locking
+    if (!championKey && Array.isArray(session.actions)) {
+      for (const group of session.actions) {
+        for (const act of group || []) {
+          if (act.actorCellId === cellId && act.type === 'pick' && Number(act.championId) > 0) {
+            championKey = Number(act.championId);
+            locked = Boolean(act.completed);
+          }
+        }
+      }
+    }
+
+    if (!championKey && Number(me.championPickIntent) > 0) {
+      championKey = Number(me.championPickIntent);
+      locked = false;
+    }
+
+    if (!championKey) return null;
+    return { championKey, locked };
+  } catch {
+    return null;
+  }
+}
+
 module.exports = {
   detectCredentials,
   lcuRequest,
@@ -479,6 +516,7 @@ module.exports = {
   normalizeLcuGame,
   importRunePageToLcu,
   getOwnedChampionKeys,
+  getChampSelectLocalChampion,
   QUEUE_NAMES,
   COOP_QUEUE_IDS
 };

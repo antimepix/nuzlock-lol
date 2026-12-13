@@ -113,6 +113,18 @@ function parseLiveSnapshot(allGameData, ddragon) {
   }
 
   const myChamp = findChampByLiveName(ddragon, me.championName, me.rawChampionName);
+  const enemyTeam = allGameData.allPlayers
+    .filter((p) => p.team !== me.team)
+    .map((p) => {
+      const champObj = findChampByLiveName(ddragon, p.championName, p.rawChampionName);
+      return {
+        playerName: p.riotId || p.summonerName || 'Adversaire',
+        championName: champObj?.name || p.championName,
+        championId: champObj?.id || null,
+        championKey: champObj?.key || null
+      };
+    });
+
   const fingerprint = [
     allGameData.gameData?.gameMode || '',
     ...allGameData.allPlayers.map((p) => `${p.team}:${p.rawChampionName || p.championName}:${p.riotId || p.summonerName}`).sort()
@@ -128,6 +140,7 @@ function parseLiveSnapshot(allGameData, ddragon) {
     playedChampionId: myChamp?.id || null,
     playedChampionKey: myChamp?.key || null,
     scores: me.scores || { kills: 0, deaths: 0, assists: 0 },
+    enemyTeam,
     enemyKills: Object.values(killsByVictim),
     killEvents,
     capturedAt: Date.now()

@@ -1,8 +1,8 @@
-Add-Type -AssemblyName PresentationFramework
+﻿Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
 Add-Type -AssemblyName WindowsBase
 
-# Win32 helper to make the WPF window 100% click-through & non-focusable (safe above Borderless LoL)
+# Win32 helpers: 100% click-through / no-activate overlay + global F8 hotkey to toggle Mini-HUD
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -13,20 +13,32 @@ public static class NuzlockeOverlayWin32 {
     public const int WS_EX_TOOLWINDOW = 0x00000080;
     public const int WS_EX_NOACTIVATE = 0x08000000;
 
+    public const int WM_HOTKEY = 0x0312;
+    public const uint VK_F8 = 0x77;
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 }
 "@
 
-[xml]$xaml = @"
+# ==========================================================
+# 1. TOP-CENTER ALERT BANNER WINDOW
+# ==========================================================
+[xml]$alertXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="LoL Nuzlocke HUD"
+        Title="LoL Nuzlocke Alert"
         Width="560"
-        Height="150"
+        Height="152"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
@@ -93,7 +105,7 @@ public static class NuzlockeOverlayWin32 {
                      TextTrimming="CharacterEllipsis" />
 
           <TextBlock x:Name="SubText"
-                     Text="Tirage #1 : 2.40% (&lt; 5%)"
+                     Text="Tirage #1 : 2.40%"
                      Foreground="#FFCBD5E1"
                      FontFamily="Segoe UI"
                      FontWeight="SemiBold"
@@ -107,31 +119,170 @@ public static class NuzlockeOverlayWin32 {
 </Window>
 "@
 
-$reader = New-Object System.Xml.XmlNodeReader $xaml
-$window = [Windows.Markup.XamlReader]::Load($reader)
+# ==========================================================
+# 2. TOP-LEFT DISCREET MINI-HUD WINDOW (In-Game Only, F8 toggle)
+# ==========================================================
+[xml]$hudXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="LoL Nuzlocke Mini-HUD"
+        Width="270"
+        SizeToContent="Height"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        Focusable="False"
+        IsHitTestVisible="False"
+        ResizeMode="NoResize">
+  <Border x:Name="HudBorder"
+          Margin="8"
+          CornerRadius="12"
+          Background="#D8071223"
+          BorderBrush="#AAc8aa6e"
+          BorderThickness="1.5"
+          Padding="11,9"
+          Visibility="Collapsed">
+    <Border.Effect>
+      <DropShadowEffect Color="#000000" BlurRadius="16" ShadowDepth="2" Opacity="0.7" />
+    </Border.Effect>
+    <StackPanel>
+      <Grid Margin="0,0,0,6">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <TextBlock Text="LoL NUZLOCKE"
+                   Foreground="#FFC8AA6E"
+                   FontFamily="Segoe UI"
+                   FontWeight="ExtraBold"
+                   FontSize="11" />
+        <TextBlock Grid.Column="1"
+                   Text="[F8]"
+                   Foreground="#FF64748B"
+                   FontFamily="Segoe UI"
+                   FontWeight="SemiBold"
+                   FontSize="10" />
+      </Grid>
 
-$cardBorder = $window.FindName("CardBorder")
-$cardGlow   = $window.FindName("CardGlow")
-$cardSlide  = $window.FindName("CardSlide")
-$iconFrame  = $window.FindName("IconFrame")
-$champIcon  = $window.FindName("ChampIcon")
-$tagPill    = $window.FindName("TagPill")
-$tagText    = $window.FindName("TagText")
-$titleText  = $window.FindName("TitleText")
-$subText    = $window.FindName("SubText")
+      <Grid Margin="0,0,0,6">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Border Grid.Column="0" Background="#440AC8B9" CornerRadius="6" Padding="7,4" Margin="0,0,4,0">
+          <TextBlock x:Name="HudAliveText"
+                     Text="Vivants : 1"
+                     Foreground="#FF7EF9EF"
+                     FontFamily="Segoe UI"
+                     FontWeight="Bold"
+                     FontSize="11.5" />
+        </Border>
+        <Border Grid.Column="1" Background="#44A855F7" CornerRadius="6" Padding="7,4" Margin="4,0,0,0">
+          <TextBlock x:Name="HudWinsText"
+                     Text="Palier : 0/5"
+                     Foreground="#FFE9D5FF"
+                     FontFamily="Segoe UI"
+                     FontWeight="Bold"
+                     FontSize="11.5" />
+        </Border>
+      </Grid>
 
-# Position top-center of primary screen
+      <Border x:Name="HudLastLifeBanner"
+              Background="#CC991B1B"
+              BorderBrush="#FFE84057"
+              BorderThickness="1"
+              CornerRadius="6"
+              Padding="7,3"
+              Margin="0,0,0,6"
+              Visibility="Collapsed">
+        <TextBlock Text="⚠️ DERNIÈRE VIE ! NE MEURS PAS !"
+                   Foreground="#FFFFE4E8"
+                   FontFamily="Segoe UI"
+                   FontWeight="ExtraBold"
+                   FontSize="10.5"
+                   HorizontalAlignment="Center" />
+      </Border>
+
+      <StackPanel x:Name="HudKillsPanel" />
+    </StackPanel>
+  </Border>
+</Window>
+"@
+
+$alertWindow = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $alertXaml))
+$hudWindow   = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $hudXaml))
+
+$cardBorder = $alertWindow.FindName("CardBorder")
+$cardGlow   = $alertWindow.FindName("CardGlow")
+$cardSlide  = $alertWindow.FindName("CardSlide")
+$iconFrame  = $alertWindow.FindName("IconFrame")
+$champIcon  = $alertWindow.FindName("ChampIcon")
+$tagPill    = $alertWindow.FindName("TagPill")
+$tagText    = $alertWindow.FindName("TagText")
+$titleText  = $alertWindow.FindName("TitleText")
+$subText    = $alertWindow.FindName("SubText")
+
+$hudBorder         = $hudWindow.FindName("HudBorder")
+$hudAliveText      = $hudWindow.FindName("HudAliveText")
+$hudWinsText       = $hudWindow.FindName("HudWinsText")
+$hudLastLifeBanner = $hudWindow.FindName("HudLastLifeBanner")
+$hudKillsPanel     = $hudWindow.FindName("HudKillsPanel")
+
+# Positioning
 $screenWidth = [System.Windows.SystemParameters]::PrimaryScreenWidth
-$window.Left = [Math]::Floor(($screenWidth - $window.Width) / 2)
-$window.Top  = 24
+$alertWindow.Left = [Math]::Floor(($screenWidth - $alertWindow.Width) / 2)
+$alertWindow.Top  = 24
+$hudWindow.Left   = 16
+$hudWindow.Top    = 16
 
-# Apply click-through & no-activate Win32 extended styles
-$window.Add_SourceInitialized({
-    $helper = New-Object System.Windows.Interop.WindowInteropHelper($window)
+$script:hudUserHidden = $false
+$script:hudServerVisible = $false
+$script:hotkeyId = 9001
+$script:alertHwnd = [IntPtr]::Zero
+
+function Set-ClickThrough($win) {
+    $helper = New-Object System.Windows.Interop.WindowInteropHelper($win)
     $hwnd = $helper.Handle
     $exStyle = [NuzlockeOverlayWin32]::GetWindowLong($hwnd, [NuzlockeOverlayWin32]::GWL_EXSTYLE)
     $newStyle = $exStyle -bor [NuzlockeOverlayWin32]::WS_EX_TRANSPARENT -bor [NuzlockeOverlayWin32]::WS_EX_TOOLWINDOW -bor [NuzlockeOverlayWin32]::WS_EX_NOACTIVATE
     [void][NuzlockeOverlayWin32]::SetWindowLong($hwnd, [NuzlockeOverlayWin32]::GWL_EXSTYLE, $newStyle)
+    return $hwnd
+}
+
+function Refresh-HudVisibility {
+    if ($script:hudServerVisible -and -not $script:hudUserHidden) {
+        $hudBorder.Visibility = [System.Windows.Visibility]::Visible
+        $hudWindow.Topmost = $false
+        $hudWindow.Topmost = $true
+    } else {
+        $hudBorder.Visibility = [System.Windows.Visibility]::Collapsed
+    }
+}
+
+$alertWindow.Add_SourceInitialized({
+    $hwnd = Set-ClickThrough $alertWindow
+    $script:alertHwnd = $hwnd
+
+    # Register global F8 hotkey to toggle Mini-HUD in-game
+    [void][NuzlockeOverlayWin32]::RegisterHotKey($hwnd, $script:hotkeyId, 0, [NuzlockeOverlayWin32]::VK_F8)
+    $source = [System.Windows.Interop.HwndSource]::FromHwnd($hwnd)
+    $hook = [System.Windows.Interop.HwndSourceHook]{
+        param([IntPtr]$h, [int]$msg, [IntPtr]$wParam, [IntPtr]$lParam, [ref]$handled)
+        if ($msg -eq [NuzlockeOverlayWin32]::WM_HOTKEY -and $wParam.ToInt32() -eq $script:hotkeyId) {
+            $script:hudUserHidden = -not $script:hudUserHidden
+            Refresh-HudVisibility
+            $handled.Value = $true
+        }
+        return [IntPtr]::Zero
+    }
+    $source.AddHook($hook)
+})
+
+$hudWindow.Add_SourceInitialized({
+    [void](Set-ClickThrough $hudWindow)
 })
 
 $brushConverter = New-Object System.Windows.Media.BrushConverter
@@ -145,6 +296,15 @@ $hideTimer.Add_Tick({
     $cardBorder.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $fadeOut)
     $cardSlide.BeginAnimation([System.Windows.Media.TranslateTransform]::YProperty, $slideUp)
 })
+
+function Play-Wav($soundPath) {
+    if ($soundPath -and (Test-Path -LiteralPath $soundPath)) {
+        try {
+            $sp = New-Object System.Media.SoundPlayer($soundPath)
+            $sp.Play()
+        } catch {}
+    }
+}
 
 function Show-Notification($payload) {
     $hideTimer.Stop()
@@ -166,6 +326,30 @@ function Show-Notification($payload) {
             $tagBg  = "#A855F7"
             $tagFg  = "#FFFFFF"
             $durMs  = 6200
+        }
+        "milestone" {
+            $accent = "#C084FC"
+            $tagBg  = "#A855F7"
+            $tagFg  = "#FFFFFF"
+            $durMs  = 6800
+        }
+        "nemesis" {
+            $accent = "#E84057"
+            $tagBg  = "#E84057"
+            $tagFg  = "#FFFFFF"
+            $durMs  = 6200
+        }
+        "champ_ok" {
+            $accent = "#10B981"
+            $tagBg  = "#10B981"
+            $tagFg  = "#04131C"
+            $durMs  = 3400
+        }
+        "champ_warn" {
+            $accent = "#E84057"
+            $tagBg  = "#E84057"
+            $tagFg  = "#FFFFFF"
+            $durMs  = 4500
         }
         "nearmiss" {
             $accent = "#F59E0B"
@@ -216,16 +400,10 @@ function Show-Notification($payload) {
         $iconFrame.Visibility = [System.Windows.Visibility]::Collapsed
     }
 
-    if ($payload.soundPath -and (Test-Path -LiteralPath $payload.soundPath)) {
-        try {
-            $sp = New-Object System.Media.SoundPlayer($payload.soundPath)
-            $sp.Play()
-        } catch {}
-    }
+    Play-Wav $payload.soundPath
 
-    # Keep overlay above any borderless fullscreen game
-    $window.Topmost = $false
-    $window.Topmost = $true
+    $alertWindow.Topmost = $false
+    $alertWindow.Topmost = $true
 
     $ease = New-Object System.Windows.Media.Animation.CubicEase
     $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
@@ -241,18 +419,62 @@ function Show-Notification($payload) {
     $hideTimer.Start()
 }
 
+function Update-MiniHud($payload) {
+    $script:hudServerVisible = [bool]$payload.visible
+    if (-not $script:hudServerVisible) {
+        $script:hudUserHidden = $false
+        Refresh-HudVisibility
+        return
+    }
+
+    $hudAliveText.Text = "Vivants : " + [string]$payload.aliveCount
+    $hudWinsText.Text  = "Palier : " + [string]$payload.winsMod + "/" + [string]$payload.winsStep
+
+    if ($payload.lastLife) {
+        $hudLastLifeBanner.Visibility = [System.Windows.Visibility]::Visible
+    } else {
+        $hudLastLifeBanner.Visibility = [System.Windows.Visibility]::Collapsed
+    }
+
+    $hudKillsPanel.Children.Clear()
+    $lines = $payload.killLines
+    if ($lines -and $lines.Count -gt 0) {
+        foreach ($item in $lines) {
+            $tb = New-Object System.Windows.Controls.TextBlock
+            $tb.Text = [string]$item.text
+            $tb.FontFamily = New-Object System.Windows.Media.FontFamily("Segoe UI")
+            $tb.FontSize = 11.5
+            $tb.FontWeight = [System.Windows.FontWeights]::SemiBold
+            $tb.Margin = New-Object System.Windows.Thickness(0, 2, 0, 0)
+            $colorHex = "#CBD5E1"
+            if ($item.status -eq "shiny") { $colorHex = "#FDE047" }
+            elseif ($item.status -eq "captured") { $colorHex = "#0AC8B9" }
+            elseif ($item.status -eq "nearmiss") { $colorHex = "#FBBF24" }
+            $tb.Foreground = $brushConverter.ConvertFromString($colorHex)
+            [void]$hudKillsPanel.Children.Add($tb)
+        }
+    } else {
+        $emptyTb = New-Object System.Windows.Controls.TextBlock
+        $emptyTb.Text = "En attente de tes kills..."
+        $emptyTb.FontFamily = New-Object System.Windows.Media.FontFamily("Segoe UI")
+        $emptyTb.FontSize = 11
+        $emptyTb.FontStyle = [System.Windows.FontStyles]::Italic
+        $emptyTb.Foreground = $brushConverter.ConvertFromString("#94A3B8")
+        [void]$hudKillsPanel.Children.Add($emptyTb)
+    }
+
+    Refresh-HudVisibility
+}
+
+# Show HUD window silently (its inner Border stays Collapsed until in-game)
+$hudWindow.Show()
+
 # Queue fed from background stdin reader thread
 $queue = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
-$shouldExit = $false
 
 $pollTimer = New-Object System.Windows.Threading.DispatcherTimer
 $pollTimer.Interval = [TimeSpan]::FromMilliseconds(80)
 $pollTimer.Add_Tick({
-    if ($script:shouldExit) {
-        $pollTimer.Stop()
-        $window.Close()
-        return
-    }
     $raw = $null
     while ($queue.TryDequeue([ref]$raw)) {
         try {
@@ -261,10 +483,16 @@ $pollTimer.Add_Tick({
             $obj = $json | ConvertFrom-Json
             if ($obj.cmd -eq "quit") {
                 $pollTimer.Stop()
-                $window.Close()
+                try { $hudWindow.Close() } catch {}
+                $alertWindow.Close()
                 return
+            } elseif ($obj.cmd -eq "hud") {
+                Update-MiniHud $obj
+            } elseif ($obj.cmd -eq "sound") {
+                Play-Wav $obj.soundPath
+            } else {
+                Show-Notification $obj
             }
-            Show-Notification $obj
         } catch {}
     }
 })
@@ -294,6 +522,12 @@ $psCmd.Runspace = $rs
 })
 $asyncHandle = $psCmd.BeginInvoke()
 
-[void]$window.ShowDialog()
+[void]$alertWindow.ShowDialog()
 
+try {
+    if ($script:alertHwnd -ne [IntPtr]::Zero) {
+        [void][NuzlockeOverlayWin32]::UnregisterHotKey($script:alertHwnd, $script:hotkeyId)
+    }
+} catch {}
+try { $hudWindow.Close() } catch {}
 try { $psCmd.Dispose(); $rs.Dispose() } catch {}

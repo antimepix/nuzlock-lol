@@ -1761,7 +1761,14 @@
     document.getElementById('setOnlyOwned').checked = Boolean(s.onlyOwnedForRandomUnlock);
     document.getElementById('setSoundEnabled').checked = s.soundEnabled !== false;
     document.getElementById('setOverlayEnabled').checked = s.overlayEnabled !== false;
+    document.getElementById('setOverlayHudEnabled').checked = s.overlayHudEnabled !== false;
+    document.getElementById('setOverlayChampSelect').checked = s.overlayChampSelectAlert !== false;
+    document.getElementById('setOverlayNemesis').checked = s.overlayNemesisAlert !== false;
     document.getElementById('setOverlayMode').value = s.overlayMode || 'captures_and_nearmiss';
+    document.getElementById('setCaptureSoundTheme').value = s.captureSoundTheme || 'hextech';
+    const vol = s.overlayVolume ?? 75;
+    document.getElementById('setOverlayVolume').value = vol;
+    document.getElementById('overlayVolumeLabel').textContent = `${vol}%`;
     document.getElementById('setLockfilePath').value = s.lockfilePath || '';
     document.getElementById('setRiotKey').value = s.riotApiKey || '';
     document.getElementById('setRiotName').value = s.riotGameName || '';
@@ -1940,10 +1947,34 @@
       }
     };
 
+    document.getElementById('setOverlayVolume').oninput = (e) => {
+      document.getElementById('overlayVolumeLabel').textContent = `${e.target.value}%`;
+    };
+
+    const previewOverlaySound = async (kind) => {
+      try {
+        await api('/api/overlay/sound-test', {
+          method: 'POST',
+          body: JSON.stringify({
+            captureSoundTheme: document.getElementById('setCaptureSoundTheme').value,
+            overlayVolume: Number(document.getElementById('setOverlayVolume').value),
+            kind
+          })
+        });
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    };
+
+    document.getElementById('btnTestSoundCapture').onclick = () => previewOverlaySound('captured');
+    document.getElementById('btnTestSoundShiny').onclick = () => previewOverlaySound('shiny');
     document.getElementById('btnTestOverlayHud').onclick = () => triggerOverlayTest('captured');
     document.getElementById('btnSettingsTestOverlayCapture').onclick = () => triggerOverlayTest('captured');
     document.getElementById('btnSettingsTestOverlayShiny').onclick = () => triggerOverlayTest('shiny');
     document.getElementById('btnSettingsTestOverlayNearMiss').onclick = () => triggerOverlayTest('nearmiss');
+    document.getElementById('btnSettingsTestOverlayHud').onclick = () => triggerOverlayTest('hud_preview');
+    document.getElementById('btnSettingsTestOverlayNemesis').onclick = () => triggerOverlayTest('nemesis');
+    document.getElementById('btnSettingsTestOverlayChampWarn').onclick = () => triggerOverlayTest('champ_warn');
     document.getElementById('btnTestDeathAnim').onclick = () => {
       closeModal('simulateModal');
       const alive = Object.values(App.state?.roster || {}).filter((c) => c.status === 'alive');
@@ -2003,7 +2034,12 @@
             onlyOwnedForRandomUnlock: document.getElementById('setOnlyOwned').checked,
             soundEnabled: document.getElementById('setSoundEnabled').checked,
             overlayEnabled: document.getElementById('setOverlayEnabled').checked,
+            overlayHudEnabled: document.getElementById('setOverlayHudEnabled').checked,
+            overlayChampSelectAlert: document.getElementById('setOverlayChampSelect').checked,
+            overlayNemesisAlert: document.getElementById('setOverlayNemesis').checked,
             overlayMode: document.getElementById('setOverlayMode').value,
+            captureSoundTheme: document.getElementById('setCaptureSoundTheme').value,
+            overlayVolume: Number(document.getElementById('setOverlayVolume').value),
             lockfilePath: document.getElementById('setLockfilePath').value,
             riotApiKey: document.getElementById('setRiotKey').value,
             riotGameName: document.getElementById('setRiotName').value,
