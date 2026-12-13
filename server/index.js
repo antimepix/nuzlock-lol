@@ -701,6 +701,64 @@ async function handleRequest(req, res) {
         return sendJson(res, 200, { ok: true, shownNative, alert: alertPayload });
       }
 
+      // Rescue Starter: pick a new starter (chosen or random) without resetting the run!
+      if (req.method === 'POST' && pathname === '/api/run/rescue-starter') {
+        const body = await readJsonBody(req);
+        const aliveIds = new Set(
+          Object.values(state.roster || {})
+            .filter((c) => c.status === 'alive')
+            .map((c) => c.championId)
+        );
+        const deadIds = new Set(
+          Object.values(state.roster || {})
+            .filter((c) => c.status === 'dead')
+            .map((c) => c.championId)
+        );
+
+        let chosen = null;
+        if (body.random) {
+          let pool = ddragon.championsList.filter((c) => !aliveIds.has(c.id));
+          if (body.excludeDead) {
+            const nonDead = pool.filter((c) => !deadIds.has(c.id));
+            if (nonDead.length > 0) pool = nonDead;
+          }
+          if (state.settings.onlyOwnedForRandomUnlock && runtime.ownedChampionKeys.length > 0) {
+            const ownedSet = new Set(runtime.ownedChampionKeys.map(Number));
+            const ownedPool = pool.filter((c) => ownedSet.has(c.key));
+            if (ownedPool.length > 0) pool = ownedPool;
+          }
+          if (pool.length === 0) {
+            return sendJson(res, 400, { error: 'Aucun champion disponible pour un starter aléatoire.' });
+          }
+          chosen = pool[Math.floor(Math.random() * pool.length)];
+        } else {
+          chosen = getChampionById(ddragon, body.championId);
+          if (!chosen) {
+            return sendJson(res, 404, { error: 'Champion introuvable.' });
+          }
+          if (aliveIds.has(chosen.id)) {
+            return sendJson(res, 400, { error: `${chosen.name} est déjà vivant dans ta Box !` });
+          }
+        }
+
+        const resUpsert = engine.upsertCapturedChampion(state, chosen, {
+          source: 'rescue',
+          playerName: null,
+          gameId: null,
+          killsOnCapture: 0,
+          runes: null
+        });
+        state.totalRescues = (state.totalRescues || 0) + 1;
+        engine.saveState(state);
+        broadcastStateAndStatus();
+        return sendJson(res, 200, {
+          ok: true,
+          champion: chosen,
+          wasResurrected: resUpsert.wasResurrected,
+          state
+        });
+      }
+
       // Reset / Start a new Nuzlocke run
       if (req.method === 'POST' && pathname === '/api/run/reset') {
         const body = await readJsonBody(req);

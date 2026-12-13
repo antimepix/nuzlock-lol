@@ -66,9 +66,12 @@
   <section id="wipeoutBanner" class="wipeout-banner hidden">
     <div>
       <strong>💀 PLUS AUCUN CHAMPION VIVANT !</strong>
-      <span>Tous tes champions ont été perdus. Tu peux recommencer une nouvelle run ou débloquer un champion de secours dans les paramètres.</span>
+      <span>Tous tes champions ont été perdus. Tu peux <strong>reprendre un nouveau starter</strong> pour continuer ta run (sans perdre tes stats ni tes victoires), ou recommencer à zéro.</span>
     </div>
-    <button id="btnWipeoutReset" class="btn btn-danger">Nouvelle Run</button>
+    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+      <button id="btnOpenRescue" class="btn btn-gold">🛟 Reprendre un Starter</button>
+      <button id="btnWipeoutReset" class="btn btn-danger">Nouvelle Run</button>
+    </div>
   </section>
 
   <!-- Main Content -->
@@ -391,6 +394,14 @@
 
       <hr class="divider" />
 
+      <div class="danger-zone" style="margin-bottom: 16px;">
+        <div>
+          <strong>🛟 Reprendre un Starter (continuer la run)</strong>
+          <div class="muted-small">Ajoute un nouveau starter (choisi ou aléatoire) sans effacer tes stats, victoires ni Cimetière.</div>
+        </div>
+        <button type="button" id="btnSettingsOpenRescue" class="btn btn-gold btn-sm">Choisir un Starter</button>
+      </div>
+
       <div class="danger-zone">
         <div>
           <strong>Nouvelle Run / Changer de Starter</strong>
@@ -399,6 +410,40 @@
         <div class="reset-controls">
           <select id="resetStarterSelect" class="select-input"></select>
           <button id="btnResetRun" class="btn btn-danger">Recommencer</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Rescue Starter (Continue run on wipeout) -->
+  <div id="rescueModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="rescueModal"></div>
+    <div class="modal-card modal-medium">
+      <button class="modal-close" data-close="rescueModal" aria-label="Fermer">&times;</button>
+      <h2 class="modal-title">🛟 Reprendre un Starter</h2>
+      <p class="modal-desc">
+        Tous tes champions ont été perdus ? Choisis un nouveau starter (ou tire-le au sort) pour <strong>continuer ta run</strong> en gardant tes victoires, ton Cimetière et tes stats RNG !
+      </p>
+
+      <div id="rescuePreviewCard" class="nemesis-hero" style="min-height: 150px; border-color: var(--gold); margin-bottom: 16px;"></div>
+
+      <div class="form-stack">
+        <div class="form-group">
+          <label for="rescueStarterSelect">Choisir ton nouveau starter</label>
+          <select id="rescueStarterSelect" class="select-input full"></select>
+        </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="rescueExcludeDead" />
+          <span>Exclure les champions du Cimetière lors d'un tirage aléatoire</span>
+        </label>
+
+        <div class="modal-footer" style="justify-content: space-between; flex-wrap: wrap;">
+          <button type="button" id="btnRescueRandom" class="btn btn-secondary">🎲 Tirer un Starter Aléatoire</button>
+          <div style="display:flex; gap:10px;">
+            <button type="button" class="btn btn-ghost" data-close="rescueModal">Annuler</button>
+            <button type="button" id="btnRescueConfirm" class="btn btn-gold">🛟 Reprendre ce Starter</button>
+          </div>
         </div>
       </div>
     </div>

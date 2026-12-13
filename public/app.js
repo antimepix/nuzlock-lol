@@ -292,6 +292,7 @@
       return `<span class="source-pill dead">💀 PERDU (${entry.timesLost || 1}x)</span>`;
     }
     if (entry.source === 'starter') return `<span class="source-pill starter">★ STARTER</span>`;
+    if (entry.source === 'rescue') return `<span class="source-pill starter">🛟 STARTER SECOURS</span>`;
     if (entry.source === 'kill') return `<span class="source-pill kill">🎯 CAPTURÉ 5%</span>`;
     if (entry.source === 'milestone5') return `<span class="source-pill milestone5">🎁 5 VICTOIRES</span>`;
     return `<span class="source-pill manual">✎ MANUEL</span>`;
@@ -341,7 +342,9 @@
     const subStyle = entry.runes?.subStyle;
 
     let originText = 'Champion de départ';
-    if (entry.source === 'kill') {
+    if (entry.source === 'rescue') {
+      originText = 'Starter de secours (run continuée)';
+    } else if (entry.source === 'kill') {
       originText = entry.capturedFromPlayer
         ? `Pris à ${entry.capturedFromPlayer}`
         : 'Capturé sur un kill (5%)';
@@ -412,13 +415,27 @@
       })
       .filter((e) => matchesFilters(champAsset(e.championId), e));
 
+    const allAliveCount = Object.values(App.state.roster || {}).filter((e) => e.status === 'alive').length;
+
     if (alive.length === 0) {
-      grid.innerHTML = `
-        <div class="empty-state">
-          <h3>Aucun champion jouable trouvé</h3>
-          <p>Fais des kills (5% de capture) ou enchaîne 5 victoires pour agrandir ta Box !</p>
-        </div>
-      `;
+      if (allAliveCount === 0) {
+        grid.innerHTML = `
+          <div class="empty-state">
+            <h3>💀 Plus aucun champion vivant dans ta Box</h3>
+            <p style="margin-bottom: 14px;">Tu peux reprendre un nouveau starter pour continuer ta run sans perdre tes stats !</p>
+            <button id="btnEmptyBoxRescue" class="btn btn-gold">🛟 Reprendre un Starter</button>
+          </div>
+        `;
+        const btn = document.getElementById('btnEmptyBoxRescue');
+        if (btn) btn.onclick = openRescueModal;
+      } else {
+        grid.innerHTML = `
+          <div class="empty-state">
+            <h3>Aucun champion jouable ne correspond à ta recherche</h3>
+            <p>Efface le filtre ou la recherche pour revoir tes champions.</p>
+          </div>
+        `;
+      }
       return;
     }
 
@@ -894,6 +911,8 @@
               <div style="font-weight: 700; color: var(--cyan);">${
                 entry.source === 'starter'
                   ? 'Starter de départ'
+                  : entry.source === 'rescue'
+                  ? 'Starter de secours (run continuée)'
                   : entry.source === 'kill'
                   ? `Kill sur ${esc(entry.capturedFromPlayer || 'ennemi')}`
                   : entry.source === 'milestone5'
@@ -1653,6 +1672,83 @@
     openModal('simulateModal');
   }
 
+  // ---------- Rescue Starter Modal ----------
+  function updateRescuePreview() {
+    const sel = document.getElementById('rescueStarterSelect');
+    const preview = document.getElementById('rescuePreviewCard');
+    if (!sel || !preview) return;
+    const c = champAsset(sel.value);
+    const entry = App.state?.roster?.[c.id];
+    const statusTag = entry?.status === 'dead'
+      ? '<span class="source-pill dead" style="position:static; display:inline-block; margin-bottom:6px;">💀 AU CIMETIÈRE (SERA RESSUSCITÉ)</span>'
+      : '<span class="source-pill starter" style="position:static; display:inline-block; margin-bottom:6px;">🛟 NOUVEAU STARTER</span>';
+
+    preview.innerHTML = `
+      <img src="${esc(c.splashUrl)}" alt="${esc(c.name)}" />
+      <div class="nemesis-hero-content">
+        <div>
+          ${statusTag}
+          <div style="font-family:'Cinzel',serif; font-size:1.5rem; font-weight:800; color:var(--gold-bright);">${esc(c.name)}</div>
+          <div class="muted-small" style="color:var(--gold);">${esc(c.title)} ${c.tags?.length ? '• ' + c.tags.join(' / ') : ''}</div>
+        </div>
+        <span class="free-runes-tag">Runes libres</span>
+      </div>
+    `;
+  }
+
+  function openRescueModal() {
+    closeModal('settingsModal');
+    const sel = document.getElementById('rescueStarterSelect');
+    const roster = App.state?.roster || {};
+    const candidates = (App.ddragon?.championsList || []).filter((c) => roster[c.id]?.status !== 'alive');
+
+    if (candidates.length === 0) {
+      showToast('Tous les champions sont déjà vivants dans ta Box !', 'info');
+      return;
+    }
+
+    sel.innerHTML = candidates
+      .map((c) => {
+        const isDead = roster[c.id]?.status === 'dead';
+        return `<option value="${esc(c.id)}">${esc(c.name)}${isDead ? ' (💀 Cimetière)' : ''}</option>`;
+      })
+      .join('');
+
+    // Pre-select original starter if available, else first candidate
+    const orig = App.state?.starterChampionId || 'MissFortune';
+    if (candidates.some((c) => c.id === orig)) {
+      sel.value = orig;
+    }
+
+    updateRescuePreview();
+    openModal('rescueModal');
+  }
+
+  async function submitRescueStarter({ random = false } = {}) {
+    const sel = document.getElementById('rescueStarterSelect');
+    const excludeDead = Boolean(document.getElementById('rescueExcludeDead')?.checked);
+    try {
+      const res = await api('/api/run/rescue-starter', {
+        method: 'POST',
+        body: JSON.stringify({
+          random,
+          excludeDead,
+          championId: random ? null : sel.value
+        })
+      });
+      App.state = res.state;
+      renderAll();
+      closeModal('rescueModal');
+      playTone('milestone');
+      showToast(
+        `🛟 Nouveau starter ${res.wasResurrected ? 'ressuscité' : 'ajouté'} : ${res.champion.name} ! La run continue !`,
+        'success'
+      );
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
   // ---------- Settings Modal ----------
   function openSettingsModal() {
     const s = App.state.settings || {};
@@ -1793,6 +1889,11 @@
     document.getElementById('btnSimulate').onclick = openSimulateModal;
     document.getElementById('btnSettings').onclick = openSettingsModal;
     document.getElementById('btnWipeoutReset').onclick = openSettingsModal;
+    document.getElementById('btnOpenRescue').onclick = openRescueModal;
+    document.getElementById('btnSettingsOpenRescue').onclick = openRescueModal;
+    document.getElementById('rescueStarterSelect').onchange = updateRescuePreview;
+    document.getElementById('btnRescueConfirm').onclick = () => submitRescueStarter({ random: false });
+    document.getElementById('btnRescueRandom').onclick = () => submitRescueStarter({ random: true });
     document.getElementById('btnAddSimEnemy').onclick = addSimEnemyRow;
     document.getElementById('btnSkipCapture').onclick = () => runNextCaptureCinematic();
     document.getElementById('btnCloseDeathCine').onclick = () => closeDeathCinematic();
@@ -1951,7 +2052,7 @@
           closeCaptureCinematic();
           return;
         }
-        ['championModal', 'revealModal', 'importModal', 'simulateModal', 'settingsModal'].forEach((id) => {
+        ['championModal', 'revealModal', 'importModal', 'simulateModal', 'settingsModal', 'rescueModal'].forEach((id) => {
           if (!document.getElementById(id).classList.contains('hidden')) {
             closeModal(id);
           }
