@@ -22,6 +22,7 @@ Application locale connectée automatiquement à ton client **League of Legends*
 - **1 vie max (regagnable)** : impossible de cumuler plusieurs vies sur un champion vivant, mais un champion au **Cimetière peut être regagné** sur un kill (5 %) ou un palier 5 victoires.
 - **Toutes les 5 victoires** : roulette animée pour débloquer **1 champion aléatoire**.
 - **Runes libres** : les runes de l'adversaire sur qui tu as capturé le champion s'affichent sur sa fiche (et sont importables en 1 clic dans LoL), tout en restant 100 % libres.
+- **Overlay In-Game en direct** : dès que tu fais un kill en pleine partie, le tirage à 5 % se lance instantanément et affiche une bannière transparente **par-dessus League of Legends** (100 % click-through, compatible Vanguard — pense juste à mettre LoL en **Fenêtré sans bordure**). Une page `/overlay` transparente est aussi disponible pour OBS / 2e écran.
 - **Onglet Stats & RNG** : compteur de chance (*Luck Meter*), suivi de ton **Némésis** (champion ennemi le plus tué sans jamais le capturer), tirs *"😱 SI PROCHE !"* et Hall des Shiny.
 
 ---

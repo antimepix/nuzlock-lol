@@ -184,6 +184,7 @@
 
       const killsList = document.getElementById('liveKillsList');
       const enemyKills = st.liveGame.enemyKills || [];
+      const liveRollsByChamp = st.liveGame.liveRollsByChamp || {};
       if (enemyKills.length === 0) {
         killsList.innerHTML = `<span class="live-kills-empty">Aucun kill sur ennemi pour le moment...</span>`;
       } else {
@@ -191,11 +192,27 @@
         killsList.innerHTML = enemyKills
           .map((ek) => {
             const c = champAsset(ek.championId);
+            const liveRec = liveRollsByChamp[ek.championId] || null;
+            let statusBadge = `<span style="color: var(--cyan);">(${ek.kills} tirage${ek.kills > 1 ? 's' : ''} à ${chance}%)</span>`;
+            if (liveRec) {
+              if (liveRec.captured) {
+                statusBadge = liveRec.isShiny
+                  ? `<span style="color: #fde047; font-weight:800;">✨ SHINY CAPTURÉ !</span>`
+                  : `<span style="color: var(--cyan); font-weight:800;">🎯 CAPTURÉ EN DIRECT !</span>`;
+              } else if (liveRec.alreadyAliveBeforeGame) {
+                statusBadge = `<span style="color: var(--text-muted);">(Déjà vivant)</span>`;
+              } else if (liveRec.rolls?.length > 0) {
+                const last = liveRec.rolls[liveRec.rolls.length - 1];
+                statusBadge = last.nearMiss
+                  ? `<span style="color: #fde68a;">(${Number(last.value).toFixed(1)}% 😱)</span>`
+                  : `<span style="color: var(--text-muted);">(dernier : ${Number(last.value).toFixed(1)}% ✗)</span>`;
+              }
+            }
             return `
-              <div class="live-kill-chip" title="${esc(ek.playerName)}">
+              <div class="live-kill-chip" title="${esc(ek.playerName)}" style="${liveRec?.captured ? 'border-color: var(--cyan); box-shadow: 0 0 12px rgba(10,200,185,0.4);' : ''}">
                 ${c.iconUrl ? `<img src="${esc(c.iconUrl)}" alt="" />` : ''}
                 <span>${esc(c.name || ek.championName)} &times;${ek.kills}</span>
-                <span style="color: var(--cyan);">(${ek.kills} tirage${ek.kills > 1 ? 's' : ''} à ${chance}%)</span>
+                ${statusBadge}
               </div>
             `;
           })
@@ -1129,6 +1146,7 @@
                       </div>
                       <div class="muted-small">
                         ${esc(kr.playerName)} &bull; ${kr.kills} kill${kr.kills > 1 ? 's' : ''}
+                        ${kr.capturedLive ? ` &bull; <span style="color:var(--cyan);">⚡ Capturé en direct</span>` : ''}
                         ${keystone ? ` &bull; Rune : ${esc(keystone.name)}` : ''}
                       </div>
                     </div>
@@ -1646,6 +1664,8 @@
     document.getElementById('setIgnoreRemakes').checked = s.ignoreRemakes !== false;
     document.getElementById('setOnlyOwned').checked = Boolean(s.onlyOwnedForRandomUnlock);
     document.getElementById('setSoundEnabled').checked = s.soundEnabled !== false;
+    document.getElementById('setOverlayEnabled').checked = s.overlayEnabled !== false;
+    document.getElementById('setOverlayMode').value = s.overlayMode || 'captures_and_nearmiss';
     document.getElementById('setLockfilePath').value = s.lockfilePath || '';
     document.getElementById('setRiotKey').value = s.riotApiKey || '';
     document.getElementById('setRiotName').value = s.riotGameName || '';
@@ -1683,6 +1703,21 @@
         const payload = JSON.parse(e.data);
         if (payload.trigger !== 'manual' && payload.trigger !== 'import') {
           enqueueReveals(payload.matches || []);
+        }
+      } catch {}
+    });
+    es.addEventListener('live_kill_roll', (e) => {
+      try {
+        const kr = JSON.parse(e.data);
+        if (kr.captured) {
+          showToast(
+            kr.isShiny
+              ? `✨ SHINY CAPTURÉ EN DIRECT : ${kr.name} (${kr.roll.value.toFixed(2)}%) !`
+              : `🎯 CAPTURÉ EN DIRECT : ${kr.name} (${kr.roll.value.toFixed(2)}%) !`,
+            'success'
+          );
+        } else if (kr.nearMiss) {
+          showToast(`😱 SI PROCHE sur ${kr.name} : ${kr.roll.value.toFixed(1)}% !`, 'info');
         }
       } catch {}
     });
@@ -1787,6 +1822,27 @@
 
     document.getElementById('btnTestCaptureAnim').onclick = () => triggerTestCapture(false);
     document.getElementById('btnTestShinyAnim').onclick = () => triggerTestCapture(true);
+
+    const triggerOverlayTest = async (kind) => {
+      try {
+        const res = await api('/api/overlay/test', {
+          method: 'POST',
+          body: JSON.stringify({ kind })
+        });
+        if (res.shownNative) {
+          showToast('Notification envoyée sur ton écran (haut-centre) !', 'success');
+        } else {
+          showToast("Active l'overlay in-game dans les paramètres pour l'afficher sur ton écran.", 'info');
+        }
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    };
+
+    document.getElementById('btnTestOverlayHud').onclick = () => triggerOverlayTest('captured');
+    document.getElementById('btnSettingsTestOverlayCapture').onclick = () => triggerOverlayTest('captured');
+    document.getElementById('btnSettingsTestOverlayShiny').onclick = () => triggerOverlayTest('shiny');
+    document.getElementById('btnSettingsTestOverlayNearMiss').onclick = () => triggerOverlayTest('nearmiss');
     document.getElementById('btnTestDeathAnim').onclick = () => {
       closeModal('simulateModal');
       const alive = Object.values(App.state?.roster || {}).filter((c) => c.status === 'alive');
@@ -1845,6 +1901,8 @@
             ignoreRemakes: document.getElementById('setIgnoreRemakes').checked,
             onlyOwnedForRandomUnlock: document.getElementById('setOnlyOwned').checked,
             soundEnabled: document.getElementById('setSoundEnabled').checked,
+            overlayEnabled: document.getElementById('setOverlayEnabled').checked,
+            overlayMode: document.getElementById('setOverlayMode').value,
             lockfilePath: document.getElementById('setLockfilePath').value,
             riotApiKey: document.getElementById('setRiotKey').value,
             riotGameName: document.getElementById('setRiotName').value,

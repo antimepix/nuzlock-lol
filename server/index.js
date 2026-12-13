@@ -8,6 +8,7 @@ const lcu = require('./lcu');
 const liveClient = require('./liveClient');
 const riotApi = require('./riotApi');
 const engine = require('./engine');
+const overlayManager = require('./overlayManager');
 
 const PORT = Number(process.env.PORT) || 3456;
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
@@ -35,6 +36,8 @@ const runtime = {
   gameflowPhase: 'None',
   ownedChampionKeys: [],
   liveGame: null,
+  liveSession: null,
+  lastFinishedLiveSession: null,
   lastLiveGameBackup: null, // Persists kills from the most recent live match as fallback
   lastSyncAt: null,
   lastSyncError: null,
@@ -65,8 +68,77 @@ function getPublicStatus() {
     lastSyncAt: runtime.lastSyncAt,
     lastSyncError: runtime.lastSyncError,
     isSyncing: runtime.isSyncing,
+    overlayRunning: overlayManager.isRunning(),
     ddragonVersion: ddragon?.version || null
   };
+}
+
+function buildOverlayPayloadFromRoll(rollResult) {
+  const r = rollResult.roll;
+  const pct = r ? `${Number(r.value).toFixed(2)}%` : '';
+  const thr = r ? `${r.threshold}%` : `${state?.settings?.captureChance || 5}%`;
+
+  if (rollResult.type === 'shiny') {
+    return {
+      kind: 'shiny',
+      tag: '✨ SHINY CAPTURÉ (< 1%) !',
+      title: rollResult.name.toUpperCase(),
+      subtitle: `Tirage #${r.rollNumber} : ${pct}  •  Pris à ${rollResult.playerName}`,
+      championId: rollResult.championId,
+      iconUrl: rollResult.iconUrl,
+      durationMs: 7000
+    };
+  }
+  if (rollResult.type === 'resurrected') {
+    return {
+      kind: 'resurrected',
+      tag: '✨ REGAGNÉ DU CIMETIÈRE !',
+      title: rollResult.name.toUpperCase(),
+      subtitle: `Tirage #${r.rollNumber} : ${pct} (< ${thr})  •  Pris à ${rollResult.playerName}`,
+      championId: rollResult.championId,
+      iconUrl: rollResult.iconUrl,
+      durationMs: 6200
+    };
+  }
+  if (rollResult.type === 'captured') {
+    return {
+      kind: 'captured',
+      tag: '🎯 CHAMPION CAPTURÉ !',
+      title: rollResult.name.toUpperCase(),
+      subtitle: `Tirage #${r.rollNumber} : ${pct} (< ${thr})  •  Pris à ${rollResult.playerName}`,
+      championId: rollResult.championId,
+      iconUrl: rollResult.iconUrl,
+      durationMs: 6000
+    };
+  }
+  if (rollResult.type === 'nearmiss') {
+    return {
+      kind: 'nearmiss',
+      tag: '😱 SI PROCHE !',
+      title: `${rollResult.name} — ${pct}`,
+      subtitle: `Tirage #${r.rollNumber} raté de peu (seuil ${thr})`,
+      championId: rollResult.championId,
+      iconUrl: rollResult.iconUrl,
+      durationMs: 3400
+    };
+  }
+  return {
+    kind: 'miss',
+    tag: '⚔️ TIRAGE DE CAPTURE',
+    title: `${rollResult.name} — ${pct} ✗`,
+    subtitle: `Tirage #${r.rollNumber} raté (seuil ${thr})`,
+    championId: rollResult.championId,
+    iconUrl: rollResult.iconUrl,
+    durationMs: 2400
+  };
+}
+
+function shouldShowOverlayForType(type) {
+  const mode = state?.settings?.overlayMode || 'captures_and_nearmiss';
+  if (['captured', 'shiny', 'resurrected'].includes(type)) return true;
+  if (type === 'nearmiss') return mode === 'captures_and_nearmiss' || mode === 'all_kills';
+  if (type === 'miss') return mode === 'all_kills';
+  return false;
 }
 
 function broadcastStateAndStatus() {
@@ -141,12 +213,40 @@ async function checkLcuConnection() {
 }
 
 async function pollLiveClient() {
-  if (!ddragon) return;
+  if (!ddragon || !state) return;
   const raw = await liveClient.fetchLiveGameData();
   if (raw) {
     const snapshot = liveClient.parseLiveSnapshot(raw, ddragon);
     if (snapshot) {
+      // Detect start of a new live game
+      if (!runtime.liveSession || runtime.liveSession.fingerprint !== snapshot.fingerprint) {
+        runtime.liveSession = engine.createLiveSession(snapshot.fingerprint);
+      }
+
+      // Immediately roll 5% for any new kills in real-time!
+      let hadNewRoll = false;
+      for (const killEv of snapshot.killEvents || []) {
+        const rollRes = engine.rollLiveKill(state, ddragon, runtime.liveSession, killEv);
+        if (!rollRes) continue;
+        hadNewRoll = true;
+        broadcast('live_kill_roll', rollRes);
+
+        if (shouldShowOverlayForType(rollRes.type)) {
+          const alertPayload = buildOverlayPayloadFromRoll(rollRes);
+          broadcast('overlay_alert', alertPayload);
+          if (state.settings.overlayEnabled !== false) {
+            overlayManager.showOverlayAlert({
+              ...alertPayload,
+              soundEnabled: state.settings.soundEnabled !== false
+            });
+          }
+        }
+      }
+
+      snapshot.liveRollsByChamp = runtime.liveSession.rollsByChampionId;
+
       const changed =
+        hadNewRoll ||
         !runtime.liveGame ||
         runtime.liveGame.scores?.kills !== snapshot.scores?.kills ||
         runtime.liveGame.scores?.deaths !== snapshot.scores?.deaths ||
@@ -155,6 +255,9 @@ async function pollLiveClient() {
 
       runtime.liveGame = snapshot;
       runtime.lastLiveGameBackup = snapshot;
+      if (hadNewRoll) {
+        broadcast('state', state);
+      }
       if (changed) {
         broadcast('status', getPublicStatus());
       }
@@ -163,7 +266,14 @@ async function pollLiveClient() {
   }
 
   if (runtime.liveGame) {
-    // Live game just ended!
+    // Live game just ended! Keep liveSession briefly so end-of-game LCU sync reconciles rolls without double-rolling
+    if (runtime.liveSession) {
+      runtime.lastFinishedLiveSession = {
+        ...runtime.liveSession,
+        endedAt: Date.now()
+      };
+      runtime.liveSession = null;
+    }
     runtime.liveGame = null;
     broadcast('status', getPublicStatus());
     setTimeout(() => syncNewMatches({ trigger: 'live_game_ended' }), 4000);
@@ -208,10 +318,23 @@ async function syncNewMatches({ trigger = 'auto' } = {}) {
           const normalized = lcu.normalizeLcuGame(details, timeline, runtime.summoner, liveBackup);
           if (!normalized) continue;
 
+          // Match recent live session so kills rolled live are NOT double-rolled & runes get enriched!
+          let matchedLiveSession = null;
+          if (
+            runtime.lastFinishedLiveSession &&
+            Date.now() - runtime.lastFinishedLiveSession.endedAt < 15 * 60 * 1000
+          ) {
+            matchedLiveSession = runtime.lastFinishedLiveSession;
+          }
+
           const result = engine.processMatch(state, ddragon, normalized, {
-            ownedChampionKeys: runtime.ownedChampionKeys
+            ownedChampionKeys: runtime.ownedChampionKeys,
+            liveSession: matchedLiveSession
           });
           if (!result.skipped && result.matchRecord) {
+            if (matchedLiveSession) {
+              runtime.lastFinishedLiveSession = null;
+            }
             newMatches.push(result.matchRecord);
           }
         } catch (err) {
@@ -525,11 +648,57 @@ async function handleRequest(req, res) {
           riotRegion: ['europe', 'americas', 'asia', 'sea'].includes(body.riotRegion) ? body.riotRegion : 'europe',
           riotGameName: String(body.riotGameName || '').trim(),
           riotTagLine: String(body.riotTagLine || '').trim(),
-          soundEnabled: body.soundEnabled !== false
+          soundEnabled: body.soundEnabled !== false,
+          overlayEnabled: body.overlayEnabled !== false,
+          overlayMode: ['captures_only', 'captures_and_nearmiss', 'all_kills'].includes(body.overlayMode)
+            ? body.overlayMode
+            : 'captures_and_nearmiss'
         };
+        if (process.env.DISABLE_OVERLAY !== '1') {
+          overlayManager.setEnabled(state.settings.overlayEnabled);
+        }
         engine.saveState(state);
         broadcastStateAndStatus();
         return sendJson(res, 200, { ok: true, state });
+      }
+
+      // Test the in-game overlay right on screen!
+      if (req.method === 'POST' && pathname === '/api/overlay/test') {
+        const body = await readJsonBody(req);
+        const kind = ['captured', 'shiny', 'resurrected', 'nearmiss'].includes(body.kind) ? body.kind : 'captured';
+        const list = ddragon.championsList || [];
+        const pick = list[Math.floor(Math.random() * list.length)] || { id: 'Ahri', name: 'Ahri', iconUrl: '' };
+        const fakeVal = kind === 'shiny' ? '0.42%' : kind === 'nearmiss' ? '5.31%' : '2.18%';
+
+        const alertPayload = {
+          kind,
+          tag:
+            kind === 'shiny'
+              ? '✨ SHINY CAPTURÉ (< 1%) !'
+              : kind === 'resurrected'
+              ? '✨ REGAGNÉ DU CIMETIÈRE !'
+              : kind === 'nearmiss'
+              ? '😱 SI PROCHE !'
+              : '🎯 CHAMPION CAPTURÉ !',
+          title: kind === 'nearmiss' ? `${pick.name} — ${fakeVal}` : pick.name.toUpperCase(),
+          subtitle:
+            kind === 'nearmiss'
+              ? `Tirage #2 raté de peu (seuil ${state.settings.captureChance || 5}%)`
+              : `Tirage #2 : ${fakeVal} (< ${state.settings.captureChance || 5}%)  •  Test Overlay In-Game`,
+          championId: pick.id,
+          iconUrl: pick.iconUrl,
+          durationMs: kind === 'nearmiss' ? 3600 : 5800
+        };
+
+        broadcast('overlay_alert', alertPayload);
+        const shownNative =
+          process.env.DISABLE_OVERLAY === '1'
+            ? false
+            : await overlayManager.showOverlayAlert({
+                ...alertPayload,
+                soundEnabled: state.settings.soundEnabled !== false
+              });
+        return sendJson(res, 200, { ok: true, shownNative, alert: alertPayload });
       }
 
       // Reset / Start a new Nuzlocke run
@@ -557,12 +726,19 @@ async function handleRequest(req, res) {
   }
 
   // Static files
+  if (pathname === '/overlay') {
+    return serveStaticFile(res, '/overlay.html');
+  }
   serveStaticFile(res, pathname);
 }
 
 async function start() {
   ddragon = await loadDDragon(false);
   state = engine.loadState(ddragon);
+
+  if (process.env.DISABLE_OVERLAY !== '1' && state.settings.overlayEnabled !== false) {
+    overlayManager.setEnabled(true);
+  }
 
   const server = http.createServer(handleRequest);
 
@@ -571,16 +747,24 @@ async function start() {
     console.log('======================================================');
     console.log('   LoL NUZLOCKE TRACKER (Style Splinter) est prêt !');
     console.log(`   Ouvre ton navigateur sur : http://localhost:${PORT}`);
+    console.log(`   Overlay OBS / 2e écran   : http://localhost:${PORT}/overlay`);
+    console.log(`   Overlay In-Game Windows  : ${state.settings.overlayEnabled !== false ? 'ACTIF (Borderless)' : 'Désactivé'}`);
     console.log(`   Patch Data Dragon : ${ddragon.version} (${ddragon.championsList.length} champions)`);
     console.log('======================================================');
     console.log('');
 
-    // Start background LCU & Live Client pollers
+    // Start background LCU & smart Live Client pollers (1s in-game, 2.5s idle)
     checkLcuConnection();
-    pollLiveClient();
+
+    const scheduleLivePoll = async () => {
+      try {
+        await pollLiveClient();
+      } catch {}
+      setTimeout(scheduleLivePoll, runtime.liveGame ? 1000 : 2500);
+    };
+    scheduleLivePoll();
 
     setInterval(checkLcuConnection, 4000);
-    setInterval(pollLiveClient, 3000);
     setInterval(() => {
       if (runtime.lcuConnected && !runtime.liveGame) {
         syncNewMatches({ trigger: 'periodic' });

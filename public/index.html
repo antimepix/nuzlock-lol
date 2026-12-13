@@ -257,6 +257,7 @@
             <button type="button" id="btnTestCaptureAnim" class="btn btn-gold btn-sm">🎬 Test Capture</button>
             <button type="button" id="btnTestShinyAnim" class="btn btn-secondary btn-sm">✨ Test Shiny</button>
             <button type="button" id="btnTestDeathAnim" class="btn btn-danger btn-sm">💀 Test KO</button>
+            <button type="button" id="btnTestOverlayHud" class="btn btn-primary btn-sm">👁 Test Overlay In-Game</button>
           </div>
           <div style="display: flex; gap: 10px;">
             <button type="button" class="btn btn-ghost" data-close="simulateModal">Annuler</button>
@@ -324,6 +325,29 @@
           <input type="checkbox" id="setSoundEnabled" />
           <span>Effets sonores (capture, KO, roulette)</span>
         </label>
+
+        <div class="form-section-title">👁 Overlay In-Game (par-dessus League of Legends)</div>
+        <label class="checkbox-row">
+          <input type="checkbox" id="setOverlayEnabled" />
+          <span>Afficher les captures en direct par-dessus le jeu (Windows, click-through, 100% safe Vanguard)</span>
+        </label>
+        <div class="form-group">
+          <label for="setOverlayMode">Quand afficher une notification in-game ?</label>
+          <select id="setOverlayMode" class="select-input full">
+            <option value="captures_and_nearmiss">Captures + "😱 SI PROCHE !" (Recommandé)</option>
+            <option value="captures_only">Captures uniquement (discret)</option>
+            <option value="all_kills">Tous les kills (affiche chaque tirage en direct)</option>
+          </select>
+        </div>
+        <div class="muted-small" style="background: rgba(10, 200, 185, 0.08); border: 1px solid rgba(10, 200, 185, 0.25); padding: 8px 10px; border-radius: 8px;">
+          💡 <strong>Astuce :</strong> dans LoL → <em>Vidéo</em>, mets le mode fenêtre sur <strong>Sans bordure (Borderless)</strong> pour que l'overlay s'affiche au-dessus du jeu.<br />
+          Overlay OBS / 2e écran : <a href="/overlay" target="_blank" style="color: var(--cyan);">http://localhost:3456/overlay</a>
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button type="button" id="btnSettingsTestOverlayCapture" class="btn btn-primary btn-sm">👁 Tester Capture</button>
+          <button type="button" id="btnSettingsTestOverlayShiny" class="btn btn-gold btn-sm">✨ Tester Shiny</button>
+          <button type="button" id="btnSettingsTestOverlayNearMiss" class="btn btn-secondary btn-sm">😱 Tester Si Proche</button>
+        </div>
 
         <div class="form-section-title">Client LoL (LCU) — Automatique</div>
         <div class="form-group">

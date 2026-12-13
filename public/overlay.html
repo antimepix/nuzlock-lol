@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <title>LoL Nuzlocke — Overlay OBS / 2e Écran</title>
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800&family=Inter:wght@600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      background: transparent;
+      overflow: hidden;
+      font-family: 'Inter', 'Segoe UI', sans-serif;
+      color: #f0e6d2;
+      width: 100vw;
+      height: 100vh;
+    }
+    .alert-wrap {
+      position: fixed;
+      top: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-40px);
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.35s cubic-bezier(0.18, 0.89, 0.32, 1.18);
+      z-index: 10;
+    }
+    .alert-wrap.visible {
+      transform: translateX(-50%) translateY(0);
+      opacity: 1;
+    }
+    .alert-card {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-width: 440px;
+      max-width: 560px;
+      padding: 12px 18px;
+      border-radius: 14px;
+      background: rgba(8, 20, 38, 0.94);
+      border: 2.5px solid #0ac8b9;
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.7), 0 0 32px rgba(10, 200, 185, 0.55);
+    }
+    .alert-card.shiny {
+      border-color: #facc15;
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.7), 0 0 38px rgba(250, 204, 21, 0.75);
+    }
+    .alert-card.resurrected {
+      border-color: #a855f7;
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.7), 0 0 34px rgba(168, 85, 247, 0.65);
+    }
+    .alert-card.nearmiss {
+      border-color: #f59e0b;
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.7), 0 0 28px rgba(245, 158, 11, 0.5);
+    }
+    .alert-card.miss {
+      border-color: #64748b;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.6);
+    }
+    .alert-icon {
+      width: 66px;
+      height: 66px;
+      border-radius: 12px;
+      border: 2px solid #c8aa6e;
+      object-fit: cover;
+      flex-shrink: 0;
+    }
+    .alert-tag {
+      display: inline-block;
+      font-size: 0.7rem;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: #0ac8b9;
+      color: #04131c;
+      margin-bottom: 4px;
+    }
+    .alert-card.shiny .alert-tag { background: linear-gradient(90deg, #fde047, #f472b6, #38bdf8); color: #0b111e; }
+    .alert-card.resurrected .alert-tag { background: #a855f7; color: #fff; }
+    .alert-card.nearmiss .alert-tag { background: #f59e0b; color: #0b111e; }
+    .alert-card.miss .alert-tag { background: #334155; color: #e2e8f0; }
+    .alert-title {
+      font-family: 'Cinzel', Georgia, serif;
+      font-size: 1.45rem;
+      font-weight: 800;
+      line-height: 1.1;
+    }
+    .alert-sub {
+      font-size: 0.82rem;
+      color: #cbd5e1;
+      margin-top: 3px;
+    }
+  </style>
+</head>
+<body>
+  <div id="alertWrap" class="alert-wrap">
+    <div id="alertCard" class="alert-card">
+      <img id="alertIcon" class="alert-icon" src="" alt="" />
+      <div>
+        <div id="alertTag" class="alert-tag">CHAMPION CAPTURÉ !</div>
+        <div id="alertTitle" class="alert-title">Ahri</div>
+        <div id="alertSub" class="alert-sub">Tirage #1 : 2.1%</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let hideTimer = null;
+    const wrap = document.getElementById('alertWrap');
+    const card = document.getElementById('alertCard');
+    const icon = document.getElementById('alertIcon');
+    const tag = document.getElementById('alertTag');
+    const title = document.getElementById('alertTitle');
+    const sub = document.getElementById('alertSub');
+
+    function showBanner(p) {
+      clearTimeout(hideTimer);
+      card.className = 'alert-card ' + (p.kind || 'captured');
+      icon.src = p.iconUrl || '';
+      icon.style.display = p.iconUrl ? 'block' : 'none';
+      tag.textContent = p.tag || 'CHAMPION CAPTURÉ !';
+      title.textContent = p.title || '';
+      sub.textContent = p.subtitle || '';
+      wrap.classList.add('visible');
+      hideTimer = setTimeout(() => wrap.classList.remove('visible'), p.durationMs || 6000);
+    }
+
+    const es = new EventSource('/api/events');
+    es.addEventListener('overlay_alert', (e) => {
+      try {
+        showBanner(JSON.parse(e.data));
+      } catch {}
+    });
+  </script>
+</body>
+</html>

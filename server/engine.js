@@ -19,7 +19,9 @@ const DEFAULT_SETTINGS = {
   riotRegion: 'europe',
   riotGameName: '',
   riotTagLine: '',
-  soundEnabled: true
+  soundEnabled: true,
+  overlayEnabled: true,
+  overlayMode: 'captures_and_nearmiss'
 };
 
 function ensureDataDir() {
@@ -188,8 +190,157 @@ function pickRandomUnlockChampion(state, ddragon, ownedChampionKeys = []) {
   return { winner, decoys };
 }
 
+function createLiveSession(fingerprint) {
+  return {
+    fingerprint: fingerprint || '',
+    startedAt: Date.now(),
+    rolledEventIds: [],
+    rollsByChampionId: {},
+    preCaptureSnapshots: {},
+    statsDelta: {
+      killsTracked: 0,
+      captureRolls: 0,
+      killCaptures: 0
+    }
+  };
+}
+
+function rollbackLiveSession(state, liveSession) {
+  if (!liveSession) return;
+  for (const [champId, snapshot] of Object.entries(liveSession.preCaptureSnapshots || {})) {
+    if (snapshot === null) {
+      delete state.roster[champId];
+    } else {
+      state.roster[champId] = snapshot;
+    }
+  }
+  state.totalKillsTracked = Math.max(0, (state.totalKillsTracked || 0) - (liveSession.statsDelta?.killsTracked || 0));
+  state.totalCaptureRolls = Math.max(0, (state.totalCaptureRolls || 0) - (liveSession.statsDelta?.captureRolls || 0));
+  state.totalKillCaptures = Math.max(0, (state.totalKillCaptures || 0) - (liveSession.statsDelta?.killCaptures || 0));
+}
+
+function rollLiveKill(state, ddragon, liveSession, killEvent) {
+  if (!liveSession || !killEvent) return null;
+  const evId = killEvent.eventId;
+  if (liveSession.rolledEventIds.includes(evId)) return null;
+  liveSession.rolledEventIds.push(evId);
+
+  const enemyChamp = resolveChampion(ddragon, killEvent.championId, killEvent.championKey);
+  if (!enemyChamp) return null;
+
+  const cid = enemyChamp.id;
+  if (!liveSession.rollsByChampionId[cid]) {
+    const existingEntry = state.roster[cid];
+    liveSession.rollsByChampionId[cid] = {
+      championId: cid,
+      championKey: enemyChamp.key,
+      name: enemyChamp.name,
+      playerName: killEvent.playerName || 'Adversaire',
+      kills: 0,
+      alreadyAliveBeforeGame: Boolean(existingEntry && existingEntry.status === 'alive'),
+      rolls: [],
+      captured: false,
+      isShiny: false,
+      wasResurrected: false
+    };
+  }
+
+  const record = liveSession.rollsByChampionId[cid];
+  record.kills += 1;
+  record.playerName = killEvent.playerName || record.playerName;
+
+  state.totalKillsTracked = (state.totalKillsTracked || 0) + 1;
+  liveSession.statsDelta.killsTracked += 1;
+
+  // Already alive before this game OR already captured earlier in this game -> no 2nd life!
+  const currentlyAlive = Boolean(state.roster[cid] && state.roster[cid].status === 'alive');
+  if (currentlyAlive || record.captured || record.alreadyAliveBeforeGame) {
+    saveState(state);
+    return {
+      type: 'already_alive',
+      eventId: evId,
+      championId: cid,
+      championKey: enemyChamp.key,
+      name: enemyChamp.name,
+      iconUrl: enemyChamp.iconUrl,
+      playerName: record.playerName,
+      kills: record.kills,
+      alreadyAlive: true,
+      captured: false,
+      isShiny: false,
+      wasResurrected: false,
+      nearMiss: false,
+      roll: null
+    };
+  }
+
+  const captureChance = Number(state.settings.captureChance) || 5;
+  const nearMissCeiling = captureChance + 3;
+  const value = crypto.randomInt(0, 10000) / 100;
+  const success = value < captureChance;
+  const rollIsShiny = success && value < 1.0;
+  const nearMiss = !success && value < nearMissCeiling;
+  const rollNumber = record.rolls.length + 1;
+
+  const rollObj = {
+    rollNumber,
+    value,
+    threshold: captureChance,
+    success,
+    isShiny: rollIsShiny,
+    nearMiss,
+    rolledLive: true
+  };
+
+  record.rolls.push(rollObj);
+  state.totalCaptureRolls = (state.totalCaptureRolls || 0) + 1;
+  liveSession.statsDelta.captureRolls += 1;
+
+  let wasResurrected = false;
+  if (success) {
+    if (!(cid in liveSession.preCaptureSnapshots)) {
+      liveSession.preCaptureSnapshots[cid] = state.roster[cid]
+        ? JSON.parse(JSON.stringify(state.roster[cid]))
+        : null;
+    }
+    const res = upsertCapturedChampion(state, enemyChamp, {
+      source: 'kill',
+      playerName: record.playerName,
+      gameId: 'LIVE',
+      killsOnCapture: record.kills,
+      runes: null,
+      isShiny: rollIsShiny,
+      captureRollValue: value
+    });
+    wasResurrected = res.wasResurrected;
+    record.captured = true;
+    record.isShiny = rollIsShiny;
+    record.wasResurrected = wasResurrected;
+    state.totalKillCaptures = (state.totalKillCaptures || 0) + 1;
+    liveSession.statsDelta.killCaptures += 1;
+  }
+
+  saveState(state);
+  return {
+    type: success ? (rollIsShiny ? 'shiny' : wasResurrected ? 'resurrected' : 'captured') : nearMiss ? 'nearmiss' : 'miss',
+    eventId: evId,
+    championId: cid,
+    championKey: enemyChamp.key,
+    name: enemyChamp.name,
+    iconUrl: enemyChamp.iconUrl,
+    playerName: record.playerName,
+    kills: record.kills,
+    alreadyAlive: false,
+    captured: success,
+    isShiny: rollIsShiny,
+    wasResurrected,
+    nearMiss,
+    roll: rollObj
+  };
+}
+
 function processMatch(state, ddragon, normalizedMatch, options = {}) {
-  const { force = false, ownedChampionKeys = [] } = options;
+  const { force = false, ownedChampionKeys = [], liveSession = null } = options;
   const gameId = String(normalizedMatch.gameId);
 
   if (!force && state.processedGameIds.includes(gameId)) {
@@ -208,8 +359,11 @@ function processMatch(state, ddragon, normalizedMatch, options = {}) {
   const playedChampionId = playedChamp?.id || normalizedMatch.playedChampionId || `Champ_${normalizedMatch.playedChampionKey}`;
   const playedChampionName = playedChamp?.name || playedChampionId;
 
-  // Handle remakes: mark as processed so we don't re-scan, log in history, no Nuzlocke consequences
+  // Handle remakes: rollback any live rolls from this remake, log in history, no Nuzlocke consequences
   if (normalizedMatch.isRemake && state.settings.ignoreRemakes) {
+    if (liveSession) {
+      rollbackLiveSession(state, liveSession);
+    }
     if (!state.processedGameIds.includes(gameId)) {
       state.processedGameIds.push(gameId);
     }
@@ -313,9 +467,14 @@ function processMatch(state, ddragon, normalizedMatch, options = {}) {
   }
 
   // 2. Apply Kill Capture Rolls (5% per kill on each enemy champion, even on defeat if enabled)
+  // Reconcile seamlessly with any kills already rolled live during the match (no double-rolling!)
   const shouldRollCaptures = win || Boolean(state.settings.captureOnDefeat);
   const captureChance = Number(state.settings.captureChance) || 5;
   const killRolls = [];
+
+  if (!shouldRollCaptures && liveSession) {
+    rollbackLiveSession(state, liveSession);
+  }
 
   if (shouldRollCaptures && Array.isArray(normalizedMatch.enemyKills)) {
     for (const ek of normalizedMatch.enemyKills) {
@@ -325,11 +484,106 @@ function processMatch(state, ddragon, normalizedMatch, options = {}) {
       const enemyChamp = resolveChampion(ddragon, ek.championId, ek.championKey);
       if (!enemyChamp) continue;
 
+      const formattedRunes = formatRunes(ddragon, ek.rawRunes);
+      const preRolled = liveSession?.rollsByChampionId?.[enemyChamp.id] || null;
+
+      if (preRolled) {
+        // Kills already rolled live! Only roll delta kills if Nexus exploded right after a kill
+        const extraKills = Math.max(0, kills - (preRolled.kills || 0));
+        if (extraKills > 0) {
+          state.totalKillsTracked += extraKills;
+        }
+
+        if (preRolled.alreadyAliveBeforeGame) {
+          killRolls.push({
+            championId: enemyChamp.id,
+            championKey: enemyChamp.key,
+            name: enemyChamp.name,
+            playerName: ek.playerName || preRolled.playerName || 'Adversaire',
+            kills,
+            alreadyAlive: true,
+            rolls: [],
+            captured: false,
+            isShiny: false,
+            wasResurrected: false,
+            capturedLive: false,
+            runes: formattedRunes
+          });
+          continue;
+        }
+
+        const rolls = [...(preRolled.rolls || [])];
+        let captured = Boolean(preRolled.captured);
+        let isShiny = Boolean(preRolled.isShiny);
+        let wasResurrected = Boolean(preRolled.wasResurrected);
+        let capturedLive = captured;
+        let winningRollValue = rolls.find((r) => r.success)?.value ?? null;
+        const nearMissCeiling = captureChance + 3;
+
+        // If already captured live, enrich its roster entry with official enemy runes + gameId!
+        if (captured && state.roster[enemyChamp.id]) {
+          state.roster[enemyChamp.id].capturedInGameId = gameId;
+          state.roster[enemyChamp.id].capturedFromPlayer = ek.playerName || preRolled.playerName || state.roster[enemyChamp.id].capturedFromPlayer;
+          state.roster[enemyChamp.id].killsOnCapture = kills;
+          if (formattedRunes) state.roster[enemyChamp.id].runes = formattedRunes;
+        } else if (!captured && extraKills > 0) {
+          // Roll only the missed delta kills
+          for (let i = 0; i < extraKills; i++) {
+            const value = crypto.randomInt(0, 10000) / 100;
+            const success = value < captureChance;
+            const rollIsShiny = success && value < 1.0;
+            const nearMiss = !success && value < nearMissCeiling;
+            state.totalCaptureRolls += 1;
+            rolls.push({
+              rollNumber: rolls.length + 1,
+              value,
+              threshold: captureChance,
+              success,
+              isShiny: rollIsShiny,
+              nearMiss
+            });
+            if (success) {
+              captured = true;
+              isShiny = rollIsShiny;
+              winningRollValue = value;
+              const res = upsertCapturedChampion(state, enemyChamp, {
+                source: 'kill',
+                playerName: ek.playerName || preRolled.playerName || 'Adversaire',
+                gameId,
+                killsOnCapture: kills,
+                runes: formattedRunes,
+                isShiny,
+                captureRollValue: winningRollValue
+              });
+              wasResurrected = res.wasResurrected;
+              state.totalKillCaptures += 1;
+              break;
+            }
+          }
+        }
+
+        killRolls.push({
+          championId: enemyChamp.id,
+          championKey: enemyChamp.key,
+          name: enemyChamp.name,
+          playerName: ek.playerName || preRolled.playerName || 'Adversaire',
+          kills,
+          alreadyAlive: false,
+          rolls,
+          captured,
+          isShiny,
+          wasResurrected,
+          capturedLive,
+          runes: formattedRunes
+        });
+        continue;
+      }
+
+      // Standard post-game rolling (for matches not tracked live or manual imports)
       state.totalKillsTracked += kills;
 
       const currentEntry = state.roster[enemyChamp.id];
       const alreadyAlive = Boolean(currentEntry && currentEntry.status === 'alive');
-      const formattedRunes = formatRunes(ddragon, ek.rawRunes);
 
       if (alreadyAlive) {
         killRolls.push({
@@ -341,7 +595,9 @@ function processMatch(state, ddragon, normalizedMatch, options = {}) {
           alreadyAlive: true,
           rolls: [],
           captured: false,
+          isShiny: false,
           wasResurrected: false,
+          capturedLive: false,
           runes: formattedRunes
         });
         continue;
@@ -402,6 +658,7 @@ function processMatch(state, ddragon, normalizedMatch, options = {}) {
         captured,
         isShiny,
         wasResurrected,
+        capturedLive: false,
         runes: formattedRunes
       });
     }
@@ -542,6 +799,9 @@ module.exports = {
   createInitialState,
   loadState,
   saveState,
+  createLiveSession,
+  rollbackLiveSession,
+  rollLiveKill,
   processMatch,
   upsertCapturedChampion,
   buildSimulatedMatch

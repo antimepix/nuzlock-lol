@@ -78,6 +78,7 @@ function parseLiveSnapshot(allGameData, ddragon) {
   }
 
   const killsByVictim = {};
+  const killEvents = [];
   const events = allGameData.events?.Events || [];
 
   for (const ev of events) {
@@ -87,8 +88,8 @@ function parseLiveSnapshot(allGameData, ddragon) {
         const victimPlayer = playerByName[normalizeName(ev.VictimName)];
         if (victimPlayer && victimPlayer.team !== me.team) {
           const vKey = victimPlayer.riotId || victimPlayer.summonerName || ev.VictimName;
+          const champObj = findChampByLiveName(ddragon, victimPlayer.championName, victimPlayer.rawChampionName);
           if (!killsByVictim[vKey]) {
-            const champObj = findChampByLiveName(ddragon, victimPlayer.championName, victimPlayer.rawChampionName);
             killsByVictim[vKey] = {
               playerName: victimPlayer.riotId || victimPlayer.summonerName || ev.VictimName,
               championName: victimPlayer.championName,
@@ -98,15 +99,28 @@ function parseLiveSnapshot(allGameData, ddragon) {
             };
           }
           killsByVictim[vKey].kills += 1;
+          killEvents.push({
+            eventId: ev.EventID,
+            eventTime: ev.EventTime,
+            playerName: victimPlayer.riotId || victimPlayer.summonerName || ev.VictimName,
+            championName: victimPlayer.championName,
+            championId: champObj?.id || null,
+            championKey: champObj?.key || null
+          });
         }
       }
     }
   }
 
   const myChamp = findChampByLiveName(ddragon, me.championName, me.rawChampionName);
+  const fingerprint = [
+    allGameData.gameData?.gameMode || '',
+    ...allGameData.allPlayers.map((p) => `${p.team}:${p.rawChampionName || p.championName}:${p.riotId || p.summonerName}`).sort()
+  ].join('|');
 
   return {
     active: true,
+    fingerprint,
     gameTime: Math.floor(allGameData.gameData?.gameTime || 0),
     gameMode: allGameData.gameData?.gameMode || '',
     myPlayerName: me.riotId || me.summonerName || activeRiotId,
@@ -115,6 +129,7 @@ function parseLiveSnapshot(allGameData, ddragon) {
     playedChampionKey: myChamp?.key || null,
     scores: me.scores || { kills: 0, deaths: 0, assists: 0 },
     enemyKills: Object.values(killsByVictim),
+    killEvents,
     capturedAt: Date.now()
   };
 }
