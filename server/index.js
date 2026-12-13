@@ -1,0 +1,595 @@
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const { URL } = require('url');
+
+const { loadDDragon, getChampionById, getChampionByKey } = require('./ddragon');
+const lcu = require('./lcu');
+const liveClient = require('./liveClient');
+const riotApi = require('./riotApi');
+const engine = require('./engine');
+
+const PORT = Number(process.env.PORT) || 3456;
+const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon'
+};
+
+let ddragon = null;
+let state = null;
+
+// Runtime connection state
+const runtime = {
+  lcuConnected: false,
+  lcuCreds: null,
+  lcuSource: null,
+  summoner: null,
+  gameflowPhase: 'None',
+  ownedChampionKeys: [],
+  liveGame: null,
+  lastLiveGameBackup: null, // Persists kills from the most recent live match as fallback
+  lastSyncAt: null,
+  lastSyncError: null,
+  isSyncing: false
+};
+
+const sseClients = new Set();
+
+function broadcast(event, payload) {
+  const chunk = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const res of sseClients) {
+    try {
+      res.write(chunk);
+    } catch {
+      sseClients.delete(res);
+    }
+  }
+}
+
+function getPublicStatus() {
+  return {
+    lcuConnected: runtime.lcuConnected,
+    lcuSource: runtime.lcuSource,
+    summoner: runtime.summoner,
+    gameflowPhase: runtime.gameflowPhase,
+    ownedCount: runtime.ownedChampionKeys.length,
+    liveGame: runtime.liveGame,
+    lastSyncAt: runtime.lastSyncAt,
+    lastSyncError: runtime.lastSyncError,
+    isSyncing: runtime.isSyncing,
+    ddragonVersion: ddragon?.version || null
+  };
+}
+
+function broadcastStateAndStatus() {
+  broadcast('state', state);
+  broadcast('status', getPublicStatus());
+}
+
+// ---------- LCU & Live Client Background Pollers ----------
+
+async function checkLcuConnection() {
+  try {
+    if (runtime.lcuCreds) {
+      // Quick health check
+      try {
+        const phase = await lcu.getGameflowPhase(runtime.lcuCreds);
+        const prevPhase = runtime.gameflowPhase;
+        runtime.gameflowPhase = phase;
+        if (!runtime.summoner) {
+          runtime.summoner = await lcu.getCurrentSummoner(runtime.lcuCreds);
+        }
+        if (runtime.ownedChampionKeys.length === 0) {
+          runtime.ownedChampionKeys = await lcu.getOwnedChampionKeys(runtime.lcuCreds);
+        }
+
+        // Trigger immediate sync when a game ends!
+        if (
+          prevPhase !== phase &&
+          ['PreEndOfGame', 'EndOfGame', 'WaitingForStats', 'Lobby', 'None'].includes(phase) &&
+          ['InProgress', 'Reconnect', 'PreEndOfGame', 'WaitingForStats'].includes(prevPhase)
+        ) {
+          setTimeout(() => syncNewMatches({ trigger: 'end_of_game' }), 3500);
+          setTimeout(() => syncNewMatches({ trigger: 'end_of_game_retry' }), 10000);
+        }
+
+        if (prevPhase !== phase) {
+          broadcast('status', getPublicStatus());
+        }
+        return true;
+      } catch {
+        // LCU was closed or restarted
+        runtime.lcuConnected = false;
+        runtime.lcuCreds = null;
+        runtime.lcuSource = null;
+        runtime.summoner = null;
+        runtime.gameflowPhase = 'None';
+        broadcast('status', getPublicStatus());
+      }
+    }
+
+    const creds = await lcu.detectCredentials(state?.settings?.lockfilePath);
+    if (!creds) return false;
+
+    const summoner = await lcu.getCurrentSummoner(creds);
+    const phase = await lcu.getGameflowPhase(creds);
+    const owned = await lcu.getOwnedChampionKeys(creds);
+
+    runtime.lcuCreds = creds;
+    runtime.lcuSource = creds.source;
+    runtime.lcuConnected = true;
+    runtime.summoner = summoner;
+    runtime.gameflowPhase = phase;
+    runtime.ownedChampionKeys = owned;
+    runtime.lastSyncError = null;
+
+    broadcast('status', getPublicStatus());
+    // Sync any newly finished games since runStartedAt
+    syncNewMatches({ trigger: 'lcu_connected' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function pollLiveClient() {
+  if (!ddragon) return;
+  const raw = await liveClient.fetchLiveGameData();
+  if (raw) {
+    const snapshot = liveClient.parseLiveSnapshot(raw, ddragon);
+    if (snapshot) {
+      const changed =
+        !runtime.liveGame ||
+        runtime.liveGame.scores?.kills !== snapshot.scores?.kills ||
+        runtime.liveGame.scores?.deaths !== snapshot.scores?.deaths ||
+        runtime.liveGame.enemyKills?.length !== snapshot.enemyKills?.length ||
+        Math.abs((runtime.liveGame.gameTime || 0) - snapshot.gameTime) >= 5;
+
+      runtime.liveGame = snapshot;
+      runtime.lastLiveGameBackup = snapshot;
+      if (changed) {
+        broadcast('status', getPublicStatus());
+      }
+      return;
+    }
+  }
+
+  if (runtime.liveGame) {
+    // Live game just ended!
+    runtime.liveGame = null;
+    broadcast('status', getPublicStatus());
+    setTimeout(() => syncNewMatches({ trigger: 'live_game_ended' }), 4000);
+    setTimeout(() => syncNewMatches({ trigger: 'live_game_ended_retry' }), 12000);
+  }
+}
+
+async function syncNewMatches({ trigger = 'auto' } = {}) {
+  if (runtime.isSyncing || !ddragon || !state) return { newMatches: [] };
+  runtime.isSyncing = true;
+  runtime.lastSyncError = null;
+  broadcast('status', getPublicStatus());
+
+  const newMatches = [];
+
+  try {
+    if (runtime.lcuConnected && runtime.lcuCreds && runtime.summoner) {
+      const summaries = await lcu.getRecentMatchSummaries(runtime.lcuCreds, runtime.summoner.puuid, 15);
+      // Process oldest-to-newest so win streaks and 5-win milestones trigger in exact chronological order
+      const sorted = [...summaries].sort((a, b) => (a.gameCreation || 0) - (b.gameCreation || 0));
+
+      for (const summary of sorted) {
+        const gid = String(summary.gameId);
+        if (state.processedGameIds.includes(gid)) continue;
+
+        // Ignore games played BEFORE the current Nuzlocke run started!
+        const created = Number(summary.gameCreation) || 0;
+        if (created > 0 && created < state.runStartedAt - 60000) {
+          continue;
+        }
+
+        try {
+          const details = await lcu.getGameDetails(runtime.lcuCreds, gid);
+          const timeline = await lcu.getGameTimeline(runtime.lcuCreds, gid);
+
+          // Use live backup if game finished within last 15 minutes
+          const liveBackup =
+            runtime.lastLiveGameBackup && Date.now() - runtime.lastLiveGameBackup.capturedAt < 15 * 60 * 1000
+              ? runtime.lastLiveGameBackup
+              : null;
+
+          const normalized = lcu.normalizeLcuGame(details, timeline, runtime.summoner, liveBackup);
+          if (!normalized) continue;
+
+          const result = engine.processMatch(state, ddragon, normalized, {
+            ownedChampionKeys: runtime.ownedChampionKeys
+          });
+          if (!result.skipped && result.matchRecord) {
+            newMatches.push(result.matchRecord);
+          }
+        } catch (err) {
+          console.error(`[Sync LCU] Erreur sur game ${gid}:`, err.message);
+        }
+      }
+    } else if (state.settings.riotApiKey && state.settings.riotGameName && state.settings.riotTagLine) {
+      // Optional Riot Official API fallback
+      const account = await riotApi.getAccountByRiotId(
+        state.settings.riotApiKey,
+        state.settings.riotRegion || 'europe',
+        state.settings.riotGameName,
+        state.settings.riotTagLine
+      );
+      const matchIds = await riotApi.getRecentMatchIds(
+        state.settings.riotApiKey,
+        state.settings.riotRegion || 'europe',
+        account.puuid,
+        10
+      );
+
+      for (const matchId of [...matchIds].reverse()) {
+        if (state.processedGameIds.includes(matchId)) continue;
+        const { match, timeline } = await riotApi.getMatchAndTimeline(
+          state.settings.riotApiKey,
+          state.settings.riotRegion || 'europe',
+          matchId
+        );
+        const created = Number(match?.info?.gameCreation) || 0;
+        if (created > 0 && created < state.runStartedAt - 60000) continue;
+
+        const normalized = riotApi.normalizeRiotMatch(match, timeline, account.puuid);
+        if (!normalized) continue;
+
+        const result = engine.processMatch(state, ddragon, normalized);
+        if (!result.skipped && result.matchRecord) {
+          newMatches.push(result.matchRecord);
+        }
+      }
+    }
+
+    runtime.lastSyncAt = Date.now();
+  } catch (err) {
+    runtime.lastSyncError = err.message;
+  } finally {
+    runtime.isSyncing = false;
+    broadcast('status', getPublicStatus());
+    if (newMatches.length > 0) {
+      broadcast('state', state);
+      broadcast('matches_processed', { trigger, matches: newMatches });
+    }
+  }
+
+  return { newMatches };
+}
+
+// ---------- HTTP Helpers ----------
+
+function sendJson(res, statusCode, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  });
+  res.end(body);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 2_000_000) {
+        req.destroy();
+        reject(new Error('Body trop volumineux'));
+      }
+    });
+    req.on('end', () => {
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new Error('JSON invalide'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function serveStaticFile(res, urlPath) {
+  const safePath = urlPath === '/' ? '/index.html' : urlPath;
+  const fullPath = path.normalize(path.join(PUBLIC_DIR, safePath));
+  if (!fullPath.startsWith(PUBLIC_DIR)) {
+    res.writeHead(403);
+    res.end('Forbidden');
+    return;
+  }
+  fs.readFile(fullPath, (err, content) => {
+    if (err) {
+      res.writeHead(404);
+      res.end('Not Found');
+      return;
+    }
+    const ext = path.extname(fullPath).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Cache-Control': 'no-cache'
+    });
+    res.end(content);
+  });
+}
+
+// ---------- HTTP Request Handler ----------
+
+async function handleRequest(req, res) {
+  const parsedUrl = new URL(req.url, `http://127.0.0.1:${PORT}`);
+  const pathname = parsedUrl.pathname;
+
+  // SSE stream for real-time updates
+  if (req.method === 'GET' && pathname === '/api/events') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive'
+    });
+    res.write(`event: status\ndata: ${JSON.stringify(getPublicStatus())}\n\n`);
+    res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`);
+    sseClients.add(res);
+    req.on('close', () => sseClients.delete(res));
+    return;
+  }
+
+  // API endpoints
+  if (pathname.startsWith('/api/')) {
+    try {
+      if (req.method === 'GET' && pathname === '/api/bootstrap') {
+        return sendJson(res, 200, {
+          state,
+          status: getPublicStatus(),
+          ddragon: {
+            version: ddragon.version,
+            championsList: ddragon.championsList,
+            runeStylesById: ddragon.runeStylesById,
+            runesById: ddragon.runesById,
+            shardsById: ddragon.shardsById,
+            offlineFallback: Boolean(ddragon.offlineFallback)
+          }
+        });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/status') {
+        return sendJson(res, 200, getPublicStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/sync') {
+        await checkLcuConnection();
+        const result = await syncNewMatches({ trigger: 'manual' });
+        return sendJson(res, 200, {
+          ok: true,
+          newMatches: result.newMatches,
+          status: getPublicStatus(),
+          state
+        });
+      }
+
+      // Fetch recent LCU matches so user can manually import games played earlier today
+      if (req.method === 'GET' && pathname === '/api/lcu/recent-games') {
+        if (!runtime.lcuConnected || !runtime.lcuCreds || !runtime.summoner) {
+          return sendJson(res, 400, { error: 'Client LoL non détecté. Ouvre League of Legends puis réessaie.' });
+        }
+        const summaries = await lcu.getRecentMatchSummaries(runtime.lcuCreds, runtime.summoner.puuid, 15);
+        const list = summaries.map((g) => {
+          const me = (g.participants || [])[0] || {};
+          const champ = getChampionByKey(ddragon, me.championId);
+          return {
+            gameId: String(g.gameId),
+            gameCreation: g.gameCreation,
+            gameDuration: g.gameDuration,
+            queueId: g.queueId,
+            queueName: lcu.QUEUE_NAMES[g.queueId] || g.gameMode || `Mode #${g.queueId}`,
+            win: Boolean(me.stats?.win),
+            kills: me.stats?.kills ?? 0,
+            deaths: me.stats?.deaths ?? 0,
+            assists: me.stats?.assists ?? 0,
+            championId: champ?.id || null,
+            championName: champ?.name || `Champ #${me.championId}`,
+            championIconUrl: champ?.iconUrl || '',
+            alreadyProcessed: state.processedGameIds.includes(String(g.gameId))
+          };
+        });
+        return sendJson(res, 200, { games: list });
+      }
+
+      // Import a specific LCU game by ID
+      if (req.method === 'POST' && pathname === '/api/lcu/import-game') {
+        const body = await readJsonBody(req);
+        const gameId = String(body.gameId || '');
+        if (!gameId) return sendJson(res, 400, { error: 'gameId manquant' });
+        if (!runtime.lcuConnected || !runtime.lcuCreds || !runtime.summoner) {
+          return sendJson(res, 400, { error: 'Client LoL non connecté' });
+        }
+
+        const details = await lcu.getGameDetails(runtime.lcuCreds, gameId);
+        const timeline = await lcu.getGameTimeline(runtime.lcuCreds, gameId);
+        const normalized = lcu.normalizeLcuGame(details, timeline, runtime.summoner, null);
+        if (!normalized) {
+          return sendJson(res, 400, { error: 'Impossible de trouver ton invocateur dans cette partie.' });
+        }
+
+        const result = engine.processMatch(state, ddragon, normalized, {
+          force: Boolean(body.force),
+          ownedChampionKeys: runtime.ownedChampionKeys
+        });
+        if (result.skipped) {
+          return sendJson(res, 400, { error: `Partie ignorée (${result.reason})` });
+        }
+
+        broadcast('state', state);
+        broadcast('matches_processed', { trigger: 'import', matches: [result.matchRecord] });
+        return sendJson(res, 200, { ok: true, matchRecord: result.matchRecord, state });
+      }
+
+      // Import a captured champion's enemy runes directly into the LoL client!
+      if (req.method === 'POST' && pathname === '/api/lcu/import-runes') {
+        const body = await readJsonBody(req);
+        if (!runtime.lcuConnected || !runtime.lcuCreds) {
+          return sendJson(res, 400, { error: 'Client LoL non connecté.' });
+        }
+        const entry = state.roster[body.championId];
+        if (!entry || !entry.runes) {
+          return sendJson(res, 400, { error: 'Aucune page de runes enregistrée pour ce champion.' });
+        }
+
+        const imported = await lcu.importRunePageToLcu(runtime.lcuCreds, {
+          name: entry.name,
+          primaryStyleId: entry.runes.primaryStyleId,
+          subStyleId: entry.runes.subStyleId,
+          selectedPerkIds: entry.runes.selectedPerkIds
+        });
+        return sendJson(res, 200, { ok: true, page: imported });
+      }
+
+      // Simulate or manually log a match
+      if (req.method === 'POST' && pathname === '/api/match/manual') {
+        const body = await readJsonBody(req);
+        const simMatch = engine.buildSimulatedMatch(state, ddragon, {
+          win: Boolean(body.win),
+          playedChampionId: body.playedChampionId,
+          enemyKills: body.enemyKills
+        });
+        const result = engine.processMatch(state, ddragon, simMatch, {
+          force: true,
+          ownedChampionKeys: runtime.ownedChampionKeys
+        });
+        broadcast('state', state);
+        broadcast('matches_processed', { trigger: 'manual', matches: [result.matchRecord] });
+        return sendJson(res, 200, { ok: true, matchRecord: result.matchRecord, state });
+      }
+
+      // Update champion nickname or manual status (revive / kill / add)
+      if (req.method === 'POST' && pathname === '/api/champion/update') {
+        const body = await readJsonBody(req);
+        const champ = getChampionById(ddragon, body.championId);
+        if (!champ) return sendJson(res, 404, { error: 'Champion introuvable' });
+
+        if (body.action === 'nickname') {
+          if (state.roster[champ.id]) {
+            state.roster[champ.id].nickname = String(body.nickname || '').trim().slice(0, 28);
+          }
+        } else if (body.action === 'epitaph') {
+          if (state.roster[champ.id]) {
+            state.roster[champ.id].epitaph = String(body.epitaph || '').trim().slice(0, 120);
+          }
+        } else if (body.action === 'add' || body.action === 'revive') {
+          engine.upsertCapturedChampion(state, champ, {
+            source: state.roster[champ.id]?.source || 'manual',
+            playerName: state.roster[champ.id]?.capturedFromPlayer || null,
+            gameId: state.roster[champ.id]?.capturedInGameId || null,
+            killsOnCapture: state.roster[champ.id]?.killsOnCapture || 0,
+            runes: state.roster[champ.id]?.runes || null
+          });
+        } else if (body.action === 'kill') {
+          if (state.roster[champ.id]) {
+            state.roster[champ.id].status = 'dead';
+            state.roster[champ.id].timesLost = (state.roster[champ.id].timesLost || 0) + 1;
+            state.roster[champ.id].diedAt = Date.now();
+          }
+        } else if (body.action === 'remove') {
+          delete state.roster[champ.id];
+        }
+
+        engine.saveState(state);
+        broadcastStateAndStatus();
+        return sendJson(res, 200, { ok: true, state });
+      }
+
+      // Update settings
+      if (req.method === 'POST' && pathname === '/api/settings') {
+        const body = await readJsonBody(req);
+        state.settings = {
+          ...state.settings,
+          captureChance: Math.max(0.1, Math.min(100, Number(body.captureChance) || 5)),
+          winsPerRandomUnlock: Math.max(1, Math.min(50, Math.floor(Number(body.winsPerRandomUnlock) || 5))),
+          captureOnDefeat: Boolean(body.captureOnDefeat),
+          includeCoop: Boolean(body.includeCoop),
+          includeCustom: Boolean(body.includeCustom),
+          ignoreRemakes: Boolean(body.ignoreRemakes),
+          onlyOwnedForRandomUnlock: Boolean(body.onlyOwnedForRandomUnlock),
+          lockfilePath: String(body.lockfilePath || '').trim(),
+          riotApiKey: String(body.riotApiKey || '').trim(),
+          riotRegion: ['europe', 'americas', 'asia', 'sea'].includes(body.riotRegion) ? body.riotRegion : 'europe',
+          riotGameName: String(body.riotGameName || '').trim(),
+          riotTagLine: String(body.riotTagLine || '').trim(),
+          soundEnabled: body.soundEnabled !== false
+        };
+        engine.saveState(state);
+        broadcastStateAndStatus();
+        return sendJson(res, 200, { ok: true, state });
+      }
+
+      // Reset / Start a new Nuzlocke run
+      if (req.method === 'POST' && pathname === '/api/run/reset') {
+        const body = await readJsonBody(req);
+        const starterId = body.starterChampionId || 'MissFortune';
+        state = engine.createInitialState(ddragon, starterId, state.settings);
+        engine.saveState(state);
+        broadcastStateAndStatus();
+        return sendJson(res, 200, { ok: true, state });
+      }
+
+      // Refresh Data Dragon cache manually
+      if (req.method === 'POST' && pathname === '/api/ddragon/refresh') {
+        ddragon = await loadDDragon(true);
+        broadcast('status', getPublicStatus());
+        return sendJson(res, 200, { ok: true, version: ddragon.version });
+      }
+
+      return sendJson(res, 404, { error: 'Endpoint inconnu' });
+    } catch (err) {
+      console.error('[API Error]', pathname, err);
+      return sendJson(res, 500, { error: err.message || 'Erreur serveur' });
+    }
+  }
+
+  // Static files
+  serveStaticFile(res, pathname);
+}
+
+async function start() {
+  ddragon = await loadDDragon(false);
+  state = engine.loadState(ddragon);
+
+  const server = http.createServer(handleRequest);
+
+  server.listen(PORT, '127.0.0.1', () => {
+    console.log('');
+    console.log('======================================================');
+    console.log('   LoL NUZLOCKE TRACKER (Style Splinter) est prêt !');
+    console.log(`   Ouvre ton navigateur sur : http://localhost:${PORT}`);
+    console.log(`   Patch Data Dragon : ${ddragon.version} (${ddragon.championsList.length} champions)`);
+    console.log('======================================================');
+    console.log('');
+
+    // Start background LCU & Live Client pollers
+    checkLcuConnection();
+    pollLiveClient();
+
+    setInterval(checkLcuConnection, 4000);
+    setInterval(pollLiveClient, 3000);
+    setInterval(() => {
+      if (runtime.lcuConnected && !runtime.liveGame) {
+        syncNewMatches({ trigger: 'periodic' });
+      }
+    }, 20000);
+  });
+}
+
+start().catch((err) => {
+  console.error('Erreur fatale au démarrage :', err);
+  process.exit(1);
+});

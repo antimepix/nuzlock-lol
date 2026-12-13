@@ -1,0 +1,8 @@
+# Sauvegardes locales & cache (chaque joueur garde sa propre run)
+data/
+
+# Dépendances & fichiers système
+node_modules/
+.DS_Store
+Thumbs.db
+*.log

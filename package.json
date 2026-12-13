@@ -1,0 +1,12 @@
+{
+  "name": "lol-nuzlocke-tracker",
+  "version": "1.0.0",
+  "description": "Tracker Nuzlocke League of Legends (style Splinter) connecté en direct au client LoL (LCU + Live Client Data)",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

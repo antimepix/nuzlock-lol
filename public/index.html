@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LoL Nuzlocke Tracker — Edition Splinter</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="bg-ambient"></div>
+
+  <!-- Top Navbar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <div class="brand-emblem" aria-hidden="true">
+          <span class="pokeball-core"></span>
+        </div>
+        <div>
+          <h1 class="brand-title">LoL NUZLOCKE</h1>
+          <div class="brand-sub">Défaite = KO &bull; 5% / Kill &bull; 5 Victoires = Aléatoire</div>
+        </div>
+      </div>
+
+      <div id="lcuPill" class="status-pill disconnected" title="Connexion automatique au client League of Legends">
+        <span class="status-dot"></span>
+        <span id="lcuPillText">Client LoL non détecté</span>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="btnSync" class="btn btn-primary" title="Vérifier les nouvelles parties terminées">
+        <span class="btn-icon">↻</span> Synchroniser
+      </button>
+      <button id="btnImportRecent" class="btn btn-secondary" title="Importer une partie récente depuis ton client LoL">
+        <span class="btn-icon">📥</span> Importer une game
+      </button>
+      <button id="btnSimulate" class="btn btn-secondary" title="Simuler ou saisir une partie manuellement">
+        <span class="btn-icon">🎲</span> Simuler / Manuel
+      </button>
+      <button id="btnSettings" class="btn btn-ghost" title="Paramètres & Règles">
+        ⚙
+      </button>
+    </div>
+  </header>
+
+  <!-- Live In-Game Banner -->
+  <section id="liveBanner" class="live-banner hidden">
+    <div class="live-banner-left">
+      <span class="live-badge">● EN PARTIE</span>
+      <img id="liveChampImg" class="live-champ-img" src="" alt="" />
+      <div>
+        <div id="liveTitle" class="live-title">Partie en cours</div>
+        <div id="liveMeta" class="live-meta">00:00 &bull; K/D/A 0/0/0</div>
+      </div>
+    </div>
+    <div id="liveKillsList" class="live-kills-list">
+      <span class="live-kills-empty">En attente de tes kills...</span>
+    </div>
+  </section>
+
+  <!-- Wipeout Alert Banner -->
+  <section id="wipeoutBanner" class="wipeout-banner hidden">
+    <div>
+      <strong>💀 PLUS AUCUN CHAMPION VIVANT !</strong>
+      <span>Tous tes champions ont été perdus. Tu peux recommencer une nouvelle run ou débloquer un champion de secours dans les paramètres.</span>
+    </div>
+    <button id="btnWipeoutReset" class="btn btn-danger">Nouvelle Run</button>
+  </section>
+
+  <!-- Main Content -->
+  <main class="container">
+    <!-- KPI Row -->
+    <section class="stats-grid">
+      <div class="stat-card accent-cyan">
+        <div class="stat-label">Champions Jouables</div>
+        <div class="stat-value-row">
+          <span id="statAlive" class="stat-value">1</span>
+          <span id="statTotalChamps" class="stat-sub">/ 170</span>
+        </div>
+        <div class="stat-hint">1 vie par champion (pas de cumul)</div>
+      </div>
+
+      <div class="stat-card accent-red">
+        <div class="stat-label">Cimetière (Perdus)</div>
+        <div class="stat-value-row">
+          <span id="statDead" class="stat-value">0</span>
+          <span class="stat-sub">KO</span>
+        </div>
+        <div class="stat-hint">Regagnables sur un kill (5%) ou 5W</div>
+      </div>
+
+      <div class="stat-card accent-gold">
+        <div class="stat-label">Bilan de la Run</div>
+        <div class="stat-value-row">
+          <span id="statRecord" class="stat-value">0V - 0D</span>
+          <span id="statWinrate" class="stat-sub">0%</span>
+        </div>
+        <div id="statStreak" class="stat-hint">Série en cours : 0 &bull; Record : 0</div>
+      </div>
+
+      <div class="stat-card accent-purple">
+        <div class="stat-label">Palier 5 Victoires</div>
+        <div class="milestone-pips" id="milestonePips">
+          <span class="pip"></span>
+          <span class="pip"></span>
+          <span class="pip"></span>
+          <span class="pip"></span>
+          <span class="pip"></span>
+        </div>
+        <div id="statMilestoneText" class="stat-hint">Encore 5 victoires avant 1 champion aléatoire</div>
+      </div>
+
+      <div class="stat-card accent-blue">
+        <div class="stat-label">Captures sur Kills (5%)</div>
+        <div class="stat-value-row">
+          <span id="statCaptures" class="stat-value">0</span>
+          <span id="statRolls" class="stat-sub">/ 0 tirages</span>
+        </div>
+        <div id="statKillsTracked" class="stat-hint">0 kills analysés (victoires &amp; défaites)</div>
+      </div>
+    </section>
+
+    <!-- Navigation Tabs & Search -->
+    <section class="toolbar">
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="box">
+          Ma Box <span id="tabCountBox" class="tab-badge">1</span>
+        </button>
+        <button class="tab" data-tab="graveyard">
+          Cimetière <span id="tabCountDead" class="tab-badge danger">0</span>
+        </button>
+        <button class="tab" data-tab="pokedex">
+          Pokédex Complet <span id="tabCountAll" class="tab-badge">0</span>
+        </button>
+        <button class="tab" data-tab="history">
+          Historique <span id="tabCountHistory" class="tab-badge">0</span>
+        </button>
+        <button class="tab" data-tab="stats">
+          Stats &amp; RNG <span id="tabCountShiny" class="tab-badge shiny-badge" title="Champions Shiny (< 1%)">✨ 0</span>
+        </button>
+      </nav>
+
+      <div class="filters" id="filterBar">
+        <input type="text" id="searchInput" class="search-input" placeholder="Rechercher un champion..." />
+        <select id="roleFilter" class="select-input">
+          <option value="">Tous les rôles</option>
+          <option value="Marksman">ADC / Tireur</option>
+          <option value="Mage">Mage</option>
+          <option value="Fighter">Combattant</option>
+          <option value="Assassin">Assassin</option>
+          <option value="Tank">Tank</option>
+          <option value="Support">Support</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- Tab Panels -->
+    <section id="panel-box" class="tab-panel active">
+      <div id="boxGrid" class="champ-grid"></div>
+    </section>
+
+    <section id="panel-graveyard" class="tab-panel">
+      <div id="graveyardGrid" class="champ-grid"></div>
+    </section>
+
+    <section id="panel-pokedex" class="tab-panel">
+      <div class="pokedex-legend">
+        <span><i class="dot alive"></i> Jouable</span>
+        <span><i class="dot shiny"></i> Shiny (&lt; 1%)</span>
+        <span><i class="dot dead"></i> Cimetière (regagnable)</span>
+        <span><i class="dot locked"></i> Non capturé</span>
+      </div>
+      <div id="pokedexGrid" class="pokedex-grid"></div>
+    </section>
+
+    <section id="panel-history" class="tab-panel">
+      <div id="historyList" class="history-list"></div>
+    </section>
+
+    <section id="panel-stats" class="tab-panel">
+      <div id="rngStatsRoot" class="rng-dashboard"></div>
+    </section>
+  </main>
+
+  <!-- Toast Notifications -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <!-- Modal: Champion Details & Runes -->
+  <div id="championModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="championModal"></div>
+    <div class="modal-card modal-champion">
+      <button class="modal-close" data-close="championModal" aria-label="Fermer">&times;</button>
+      <div id="championModalContent"></div>
+    </div>
+  </div>
+
+  <!-- Modal: End-of-Game Reveal (Splinter Style!) -->
+  <div id="revealModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="revealModal"></div>
+    <div class="modal-card modal-reveal">
+      <button class="modal-close" data-close="revealModal" aria-label="Fermer">&times;</button>
+      <div id="revealModalContent"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Import Recent LCU Games -->
+  <div id="importModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="importModal"></div>
+    <div class="modal-card modal-medium">
+      <button class="modal-close" data-close="importModal" aria-label="Fermer">&times;</button>
+      <h2 class="modal-title">Importer une partie du client LoL</h2>
+      <p class="modal-desc">
+        Les nouvelles parties lancées après le début de ta run sont détectées automatiquement.
+        Tu peux aussi importer manuellement une game récente ci-dessous :
+      </p>
+      <div id="recentGamesList" class="recent-games-list"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Manual / Simulate Match -->
+  <div id="simulateModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="simulateModal"></div>
+    <div class="modal-card modal-medium">
+      <button class="modal-close" data-close="simulateModal" aria-label="Fermer">&times;</button>
+      <h2 class="modal-title">Simuler / Saisir une partie</h2>
+      <p class="modal-desc">
+        Parfait pour tester les animations de capture à 5%, de défaite ou du palier 5 victoires — ou pour enregistrer une game manuellement.
+      </p>
+
+      <form id="simulateForm" class="form-stack">
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="simOutcome">Résultat</label>
+            <select id="simOutcome" class="select-input full">
+              <option value="win">🏆 Victoire</option>
+              <option value="loss">💀 Défaite (champion joué KO)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="simPlayedChamp">Champion joué</label>
+            <select id="simPlayedChamp" class="select-input full"></select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Kills sur champions ennemis (laisse vide pour générer 3 ennemis aléatoires)</label>
+          <div id="simEnemyRows" class="sim-enemy-rows"></div>
+          <button type="button" id="btnAddSimEnemy" class="btn btn-ghost btn-sm">+ Ajouter un ennemi tué</button>
+        </div>
+
+        <div class="modal-footer" style="justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+          <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+            <button type="button" id="btnTestCaptureAnim" class="btn btn-gold btn-sm">🎬 Test Capture</button>
+            <button type="button" id="btnTestShinyAnim" class="btn btn-secondary btn-sm">✨ Test Shiny</button>
+            <button type="button" id="btnTestDeathAnim" class="btn btn-danger btn-sm">💀 Test KO</button>
+          </div>
+          <div style="display: flex; gap: 10px;">
+            <button type="button" class="btn btn-ghost" data-close="simulateModal">Annuler</button>
+            <button type="submit" class="btn btn-primary">Lancer les tirages !</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Fullscreen Capture Cinematic Overlay -->
+  <div id="captureCinematic" class="capture-cinematic hidden" role="dialog" aria-modal="true">
+    <canvas id="captureParticlesCanvas" class="capture-particles-canvas"></canvas>
+    <button id="btnSkipCapture" class="capture-skip-btn">Passer &raquo;</button>
+    <div id="captureCinematicStage" class="capture-stage"></div>
+  </div>
+
+  <!-- Fullscreen Death / KO Cinematic Overlay -->
+  <div id="deathCinematic" class="death-cinematic hidden" role="dialog" aria-modal="true">
+    <button id="btnCloseDeathCine" class="capture-skip-btn">Fermer &times;</button>
+    <div id="deathCinematicStage" class="death-stage"></div>
+  </div>
+
+  <!-- Modal: Settings -->
+  <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="settingsModal"></div>
+    <div class="modal-card modal-medium">
+      <button class="modal-close" data-close="settingsModal" aria-label="Fermer">&times;</button>
+      <h2 class="modal-title">Paramètres du Nuzlocke</h2>
+
+      <form id="settingsForm" class="form-stack">
+        <div class="form-section-title">Règles du défi</div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="setCaptureChance">Chance de capture par kill (%)</label>
+            <input type="number" id="setCaptureChance" min="0.5" max="100" step="0.5" class="text-input" />
+          </div>
+          <div class="form-group">
+            <label for="setWinsMilestone">Victoires pour 1 champion random</label>
+            <input type="number" id="setWinsMilestone" min="1" max="50" step="1" class="text-input" />
+          </div>
+        </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="setCaptureOnDefeat" />
+          <span>Autoriser les tirages de capture (5%) même sur une défaite</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="setIncludeCoop" />
+          <span>Compter les parties Co-op vs IA</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="setIncludeCustom" />
+          <span>Compter les parties personnalisées</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="setIgnoreRemakes" />
+          <span>Ignorer les remakes (&lt; 4 min)</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="setOnlyOwned" />
+          <span>Limiter la roulette des 5 victoires aux champions possédés sur le compte LoL</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="setSoundEnabled" />
+          <span>Effets sonores (capture, KO, roulette)</span>
+        </label>
+
+        <div class="form-section-title">Client LoL (LCU) — Automatique</div>
+        <div class="form-group">
+          <label for="setLockfilePath">Chemin du dossier LoL (laisser vide = détection auto)</label>
+          <input type="text" id="setLockfilePath" class="text-input" placeholder="Ex: C:\Riot Games\League of Legends" />
+        </div>
+
+        <details class="advanced-details">
+          <summary>Optionnel : Clé API Riot (secours sans client LoL ouvert)</summary>
+          <div class="form-stack" style="margin-top: 10px;">
+            <div class="form-group">
+              <label for="setRiotKey">Clé API Riot (RGAPI-...)</label>
+              <input type="password" id="setRiotKey" class="text-input" placeholder="Laisser vide pour utiliser le client LoL" />
+            </div>
+            <div class="form-row-3">
+              <div class="form-group">
+                <label for="setRiotName">Pseudo</label>
+                <input type="text" id="setRiotName" class="text-input" placeholder="Pseudo" />
+              </div>
+              <div class="form-group">
+                <label for="setRiotTag">Tag</label>
+                <input type="text" id="setRiotTag" class="text-input" placeholder="EUW" />
+              </div>
+              <div class="form-group">
+                <label for="setRiotRegion">Région</label>
+                <select id="setRiotRegion" class="select-input full">
+                  <option value="europe">Europe</option>
+                  <option value="americas">Americas</option>
+                  <option value="asia">Asia</option>
+                  <option value="sea">SEA</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <div class="modal-footer">
+          <button type="submit" class="btn btn-primary">Enregistrer</button>
+        </div>
+      </form>
+
+      <hr class="divider" />
+
+      <div class="danger-zone">
+        <div>
+          <strong>Nouvelle Run / Changer de Starter</strong>
+          <div class="muted-small">Réinitialise la Box, le Cimetière et l'historique avec le starter choisi.</div>
+        </div>
+        <div class="reset-controls">
+          <select id="resetStarterSelect" class="select-input"></select>
+          <button id="btnResetRun" class="btn btn-danger">Recommencer</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
